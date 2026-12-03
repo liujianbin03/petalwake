@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -19,20 +19,20 @@
 <div id="hud" hidden>
   <div class="hud-tl">
     <div class="seeds"><span class="seeds-icon"></span><span id="seedCount">0</span><span class="seeds-of">/ <span id="seedTotal">0</span></span>
-      <span class="compass" id="compass" title="nearest wind seed"><svg viewBox="-12 -12 24 24" width="22" height="22"><path d="M0 -9 L5 6 L0 3 L-5 6 Z" fill="currentColor"/></svg><span id="seedDist"></span></span>
+      <span class="compass" id="compass" title="nearest wind seed" data-i18n-title="nearest wind seed"><svg viewBox="-12 -12 24 24" width="22" height="22"><path d="M0 -9 L5 6 L0 3 L-5 6 Z" fill="currentColor"/></svg><span id="seedDist"></span></span>
     </div>
     <div class="place" id="place"></div>
   </div>
   <div class="hud-bl">
     <div class="gust"><div class="gust-fill" id="gustFill"></div></div>
-    <div class="gust-label">gust</div>
-    <div class="trick" id="trick" hidden><kbd>Q</kbd>kickflip</div>
+    <div class="gust-label" data-i18n="gust">gust</div>
+    <div class="trick" id="trick" hidden><kbd>Q</kbd><span data-i18n="kickflip">kickflip</span></div>
   </div>
   <div class="hud-br"><span id="speed">0</span><small>km/h</small></div>
   <div class="hud-tr" id="job" hidden>
-    <div class="job-kicker"><span class="job-icon"></span>parcel for</div>
+    <div class="job-kicker"><span class="job-icon"></span><span data-i18n="parcel for">parcel for</span></div>
     <div class="job-name"><span id="jobName"></span><span class="job-spot" id="jobSpot"></span></div>
-    <div class="job-meta"><span class="compass" id="jobCompass" title="where the parcel is going"><svg viewBox="-12 -12 24 24" width="22" height="22"><path d="M0 -9 L5 6 L0 3 L-5 6 Z" fill="currentColor"/></svg><span id="jobDist"></span></span><span class="job-count"><span id="jobCount">0</span> delivered</span></div>
+    <div class="job-meta"><span class="compass" id="jobCompass" title="where the parcel is going" data-i18n-title="where the parcel is going"><svg viewBox="-12 -12 24 24" width="22" height="22"><path d="M0 -9 L5 6 L0 3 L-5 6 Z" fill="currentColor"/></svg><span id="jobDist"></span></span><span class="job-count"><span id="jobCount">0</span> <span data-i18n="delivered">delivered</span></span></div>
   </div>
   <div class="prompt" id="prompt"></div>
   <div class="card" id="card"><div class="card-kicker" id="cardKicker"></div><div class="card-name" id="cardName"></div><div class="card-sub" id="cardSub"></div></div>
@@ -41,20 +41,21 @@
 
 <div id="title">
   <div class="title-inner">
-    <p class="kicker">a broom, an island, a good wind</p>
+    <p class="kicker" data-i18n="a broom, an island, a good wind">a broom, an island, a good wind</p>
     <h1>Petalwake</h1>
     <div class="bar"><div class="bar-fill" id="loadFill"></div></div>
-    <p class="status" id="loadStatus">gathering the wind…</p>
-    <button id="start" hidden>Take off</button>
+    <p class="status" id="loadStatus" data-i18n="gathering the wind…">gathering the wind…</p>
+    <button id="start" hidden data-i18n="Take off">Take off</button>
     <div class="keys" id="keys" hidden>
-      <div><kbd>W</kbd><kbd>S</kbd> dive · climb</div>
-      <div><kbd>A</kbd><kbd>D</kbd> bank</div>
-      <div><kbd>Shift</kbd> ride the gust</div>
-      <div><kbd>Space</kbd> ease up</div>
-      <div><kbd>Mouse</kbd> steer · <kbd>C</kbd> camera · <kbd>I</kbd> invert pitch</div>
-      <div><kbd>P</kbd> hide HUD · <kbd>M</kbd> mute · <kbd>J</kbd> journal</div>
+      <div data-i18n="keys.dive"><kbd>W</kbd><kbd>S</kbd> dive · climb</div>
+      <div data-i18n="keys.bank"><kbd>A</kbd><kbd>D</kbd> bank</div>
+      <div data-i18n="keys.gust"><kbd>Shift</kbd> ride the gust</div>
+      <div data-i18n="keys.ease"><kbd>Space</kbd> ease up</div>
+      <div data-i18n="keys.mouse"><kbd>Mouse</kbd> steer · <kbd>C</kbd> camera · <kbd>I</kbd> invert pitch</div>
+      <div data-i18n="keys.hud"><kbd>P</kbd> hide HUD · <kbd>M</kbd> mute · <kbd>J</kbd> journal</div>
     </div>
   </div>
+  <select id="lang" aria-label="Language"></select>
 </div>
 
 <script type="module" src="./src/main.js"></script>

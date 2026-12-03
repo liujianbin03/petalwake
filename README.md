@@ -89,6 +89,18 @@ Options in the URL: `?q=low|medium|high` sets the meadow density, `?dpr=1.5` set
 
 It has been developed and checked in Chrome only.
 
+## Languages
+
+The game is in Simplified Chinese (`zh-CN`) by default and can be played in English. The picker in
+the corner of the title screen switches and remembers the language; `?lang=en` in the URL overrides
+it for one visit.
+
+The text lives in `src/i18n/`: a key is the English line itself (or a short id where it carries
+markup), and `zh-CN.js` gives the wording for it, so anything a pack leaves out shows in English.
+To add a language, copy `zh-CN.js`, translate, and list it in `src/i18n/index.js`. Names that come
+out of the game's data (places, treasures, towns, landing pads) are translated the same way, keyed
+by the English name in `assets/`.
+
 ## How it works
 
 Everything is vanilla JavaScript on [three.js](https://threejs.org) r187 (WebGL2), with custom

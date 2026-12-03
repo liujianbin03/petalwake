@@ -1,6 +1,8 @@
 // The errand's corner of the HUD: where the parcel is going (top right, in the manner of the seed
 // compass), the landing prompt, the card that comes up when a parcel is delivered, and the badge
 // for the trick. The elements live in index.html; a missing one is simply skipped.
+import { tr } from '../i18n/index.js';
+
 const $ = (id) => document.getElementById(id);
 
 export const far = (m) => (m < 995 ? `${Math.max(10, Math.round(m / 10) * 10)} m` : `${(m / 1000).toFixed(1)} km`);
@@ -24,8 +26,8 @@ export class Hud {
     if (!e.job) return;
     e.job.hidden = !name;
     if (!name) return;
-    e.jobName.textContent = name;
-    if (e.jobSpot) e.jobSpot.textContent = spot ? ` · ${spot}` : '';
+    e.jobName.textContent = tr(name);
+    if (e.jobSpot) e.jobSpot.textContent = spot ? ` · ${tr(spot)}` : '';
     if (e.jobCount) e.jobCount.textContent = count;
     // a little flourish when it changes
     e.job.classList.remove('fresh');
