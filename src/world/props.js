@@ -8,6 +8,8 @@ import { NOISE, NOISE_TEX, ATMOSPHERE, CLOUD_SHADOW, TERRAIN_LOOKUP, WIND, SHADO
 import { SKY_UNIFORMS } from './sky.js';
 
 const CELL = 48;
+const BATCH_SIZE = 768;       // metres per render batch; collisions use the finer grid above
+const WIND_MARGIN = 2;        // metres of world-space sway, leaf flutter and wake displacement
 
 export class Props {
   static async load(base = './assets') {
@@ -24,7 +26,7 @@ export class Props {
     this.group = new THREE.Group();
     this.grid = new Map();
     this.counts = {};
-    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), p = new THREE.Vector3(), sc = new THREE.Vector3();
+    const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), p = new THREE.Vector3(), sc = new THREE.Vector3();
     for (const { name, gltf, info, list } of loaded) {
       let src = null;
       gltf.scene.traverse((o) => { if (o.isMesh && !src) src = o; });
@@ -42,21 +44,28 @@ export class Props {
         defines: hasWind ? { HAS_WIND: '' } : {},
         vertexShader: VERT, fragmentShader: FRAG,
       });
-      const mesh = new THREE.InstancedMesh(g, mat, list.length);
-      list.forEach(([x, y, z, yaw, s], i) => {
+      const batches = new Map();
+      for (const [x, y, z, yaw, s] of list) {
+        const key = `${Math.floor(x / BATCH_SIZE)},${Math.floor(z / BATCH_SIZE)}`;
+        let batch = batches.get(key);
+        if (!batch) batches.set(key, (batch = []));
         q.setFromAxisAngle(up, yaw);
-        m4.compose(p.set(x, y, z), q, sc.set(s, s, s));
-        mesh.setMatrixAt(i, m4);
+        batch.push(new THREE.Matrix4().compose(p.set(x, y, z), q, sc.set(s, s, s)));
         // collision discs (same transform the bake used for the shadows)
         const c = Math.cos(yaw), sn = Math.sin(yaw);
         for (const [lx, lz, r, y0, y1] of info.slabs) {
           this._addDisc({ x: (lx * c + lz * sn) * s + x, z: (-lx * sn + lz * c) * s + z, r: r * s * (hasWind ? 0.6 : 0.92), y0: y + y0 * s, y1: y + y1 * s });
         }
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.frustumCulled = false;
-      mesh.renderOrder = 300;
-      this.group.add(mesh);
+      }
+      for (const batch of batches.values()) {
+        const mesh = new THREE.InstancedMesh(g, mat, batch.length);
+        batch.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.computeBoundingSphere();
+        if (hasWind) mesh.boundingSphere.radius += WIND_MARGIN;
+        mesh.renderOrder = 300;
+        this.group.add(mesh);
+      }
       this.counts[name] = list.length;
       if (name === 'lighthouse' && list.length) this._beacon(list[0], info);
     }

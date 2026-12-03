@@ -76,6 +76,8 @@ export class Pipeline {
     this.raysMat = pass(RAYS_FRAG, {
       tColor: { value: null }, tDepth: depthU, uSun: { value: new THREE.Vector3() }, uAspect: { value: 1 }, uFar: { value: this.reversed ? 0 : 1 }, uTime: U.uTime,
     });
+    const { tColor: tRayColor, ...raySettings } = this.raysMat.uniforms;
+    this.packedUpMat = pass(PACKED_UP_FRAG, { ...this.upMat.uniforms, ...raySettings, tRayColor });
     this.finalMat = pass(FINAL_FRAG, {
       tColor: { value: null }, tBloom: { value: null }, tRays: { value: null },
       uExposure: { value: 1 }, uBloom: { value: 0.08 }, uDistort: { value: 0.1 }, uFringe: { value: 0.002 }, uVignette: { value: 0.3 },
@@ -100,6 +102,8 @@ export class Pipeline {
     // second target: blurred world + sharp rider/particles (own depth buffer for the rider's self-occlusion)
     this.compRT = new THREE.WebGLRenderTarget(W, H, {
       type: THREE.HalfFloatType, format: THREE.RGBAFormat, samples: 4, depthBuffer: true,
+      // Rider and particles use depth during this pass. Only its colour is sampled afterwards.
+      resolveDepthBuffer: false, storeMultisampledDepthBuffer: false,
       minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false,
     });
     this.bloom = [];
@@ -109,7 +113,14 @@ export class Pipeline {
       bw >>= 1; bh >>= 1;
     }
     this.bloomUp = this.bloom.slice(0, -1).map((rt) => rt.clone());
-    this.raysRT = new THREE.WebGLRenderTarget(W >> 1, H >> 1, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+    // A full bloom pyramid already ends in a half-resolution RGBA16F target.
+    // Keep the original separate rays path for canvases with no upsample pass.
+    const packed = this.bloomUp.length > 0;
+    if (packed !== !!this.finalMat.defines.PACKED_RAYS) {
+      if (packed) this.finalMat.defines.PACKED_RAYS = 1; else delete this.finalMat.defines.PACKED_RAYS;
+      this.finalMat.needsUpdate = true;
+    }
+    this.raysRT = packed ? null : new THREE.WebGLRenderTarget(W >> 1, H >> 1, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
     this.uDepth.value = depth;
     this.uScene.value = this.sceneRT.texture;
   }
@@ -144,6 +155,15 @@ export class Pipeline {
     r.setRenderTarget(this.compRT);
     r.render(this.overlay, camera);
 
+    // The last upsample computes the sun shafts at the same pixel centres.
+    const sun = this._sun || (this._sun = new THREE.Vector3());
+    sun.copy(U.uSunDir.value).multiplyScalar(1e5).add(camera.position).project(camera);
+    const camDir = camera.getWorldDirection(this._cd || (this._cd = new THREE.Vector3()));
+    const facing = camDir.dot(U.uSunDir.value);
+    this.raysMat.uniforms.tColor.value = this.compRT.texture;
+    this.raysMat.uniforms.uSun.value.set(sun.x * 0.5 + 0.5, sun.y * 0.5 + 0.5, Math.max(0, (facing - 0.15) / 0.85));
+    this.raysMat.uniforms.uAspect.value = this.size.x / this.size.y;
+
     // 4. bloom
     let src = this.compRT.texture;
     for (let i = 0; i < this.bloom.length; i++) {
@@ -159,25 +179,17 @@ export class Pipeline {
       this.upMat.uniforms.tColor.value = src;
       this.upMat.uniforms.tAdd.value = this.bloom[i].texture;
       this.upMat.uniforms.uTexel.value.set(1 / rt.width, 1 / rt.height);
-      this._blit(this.upMat, rt);
+      this._blit(i === 0 ? this.packedUpMat : this.upMat, rt);
       src = rt.texture;
     }
 
-    // 5. god rays from the sun's screen position
-    const sun = this._sun || (this._sun = new THREE.Vector3());
-    sun.copy(U.uSunDir.value).multiplyScalar(1e5).add(camera.position).project(camera);
-    const camDir = camera.getWorldDirection(this._cd || (this._cd = new THREE.Vector3()));
-    const facing = camDir.dot(U.uSunDir.value);
-    this.raysMat.uniforms.tColor.value = this.compRT.texture;
-    this.raysMat.uniforms.uSun.value.set(sun.x * 0.5 + 0.5, sun.y * 0.5 + 0.5, Math.max(0, (facing - 0.15) / 0.85));
-    this.raysMat.uniforms.uAspect.value = this.size.x / this.size.y;
-    this._blit(this.raysMat, this.raysRT);
+    if (this.raysRT) this._blit(this.raysMat, this.raysRT);
 
     // 6. lens + grade
     const f = this.finalMat.uniforms;
     f.tColor.value = this.compRT.texture;
     f.tBloom.value = src;
-    f.tRays.value = this.raysRT.texture;
+    f.tRays.value = this.raysRT?.texture || null;
     f.uExposure.value = p.exposure;
     f.uBloom.value = p.bloom;
     f.uDistort.value = p.distortion;
@@ -283,34 +295,30 @@ void main(){
 }
 `;
 
-const UP_FRAG = /* glsl */`
-precision highp float;
-varying vec2 vUv;
+const SCREEN_UV = /* glsl */`precision highp float; varying vec2 vUv;`;
+const BLOOM_UP = /* glsl */`
 uniform sampler2D tColor;
 uniform sampler2D tAdd;
 uniform vec2 uTexel;
-void main(){
+vec3 upsampleBloom(){
   // 3x3 tent on the coarser level, added to this level
   vec2 t = uTexel * 2.0;
   vec3 s = texture(tColor, vUv).rgb * 4.0;
   s += (texture(tColor, vUv + vec2(t.x, 0.0)).rgb + texture(tColor, vUv - vec2(t.x, 0.0)).rgb + texture(tColor, vUv + vec2(0.0, t.y)).rgb + texture(tColor, vUv - vec2(0.0, t.y)).rgb) * 2.0;
   s += texture(tColor, vUv + t).rgb + texture(tColor, vUv - t).rgb + texture(tColor, vUv + vec2(t.x, -t.y)).rgb + texture(tColor, vUv + vec2(-t.x, t.y)).rgb;
-  gl_FragColor = vec4(s / 16.0 * 0.92 + texture(tAdd, vUv).rgb, 1.0);
+  return s / 16.0 * 0.92 + texture(tAdd, vUv).rgb;
 }
 `;
 
-const RAYS_FRAG = /* glsl */`
-precision highp float;
-varying vec2 vUv;
-uniform sampler2D tColor;
+const SUN_SHAFTS = /* glsl */`
 uniform sampler2D tDepth;
 uniform vec3 uSun;       // uv.xy, facing
 uniform float uAspect;
 uniform float uFar;
 uniform float uTime;
 float ign(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
-void main(){
-  if (uSun.z <= 0.0){ gl_FragColor = vec4(0.0); return; }
+float sunShafts(sampler2D sceneColor){
+  if (uSun.z <= 0.0) return 0.0;
   vec2 d = uSun.xy - vUv;
   vec2 da = d; da.x *= uAspect;
   float dist = length(da);
@@ -325,7 +333,7 @@ void main(){
     float z = texture(tDepth, q).r;
     // only unobstructed sky feeds the shafts
     float sky = step(abs(z - uFar), 1e-6);
-    vec3 c = texture(tColor, q).rgb;
+    vec3 c = texture(sceneColor, q).rgb;
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     acc += sky * min(l, 6.0) * decay;
     decay *= 0.955;
@@ -333,8 +341,29 @@ void main(){
   }
   acc /= float(N);
   float fall = exp(-dist * 1.6);
-  gl_FragColor = vec4(vec3(acc * fall * uSun.z), 1.0);
+  return acc * fall * uSun.z;
 }
+`;
+
+const UP_FRAG = /* glsl */`
+${SCREEN_UV}
+${BLOOM_UP}
+void main(){ gl_FragColor = vec4(upsampleBloom(), 1.0); }
+`;
+
+const RAYS_FRAG = /* glsl */`
+${SCREEN_UV}
+${SUN_SHAFTS}
+uniform sampler2D tColor;
+void main(){ gl_FragColor = vec4(vec3(sunShafts(tColor)), float(uSun.z > 0.0)); }
+`;
+
+const PACKED_UP_FRAG = /* glsl */`
+${SCREEN_UV}
+${BLOOM_UP}
+${SUN_SHAFTS}
+uniform sampler2D tRayColor;
+void main(){ gl_FragColor = vec4(upsampleBloom(), sunShafts(tRayColor)); }
 `;
 
 const FINAL_FRAG = /* glsl */`
@@ -369,9 +398,14 @@ void main(){
   col.g = texture(tColor, uv).g;
   col.b = texture(tColor, lens(vUv - dir, k)).b;
   if (any(isnan(col)) || any(isinf(col))) col = vec3(0.0);
-  vec3 bloom = texture(tBloom, uv).rgb;
-  col += bloom * uBloom;
-  col += texture(tRays, uv).rgb * uRays * uSunColor * 0.085;
+  vec4 bloom = texture(tBloom, uv);
+  col += bloom.rgb * uBloom;
+#ifdef PACKED_RAYS
+  vec3 rays = vec3(bloom.a);
+#else
+  vec3 rays = texture(tRays, uv).rgb;
+#endif
+  col += rays * uRays * uSunColor * 0.085;
   col *= uExposure;
   // vignette (natural cos^4-ish falloff)
   float v = 1.0 - uVignette * smoothstep(0.25, 1.15, r) * (0.75 + 0.25 * r);

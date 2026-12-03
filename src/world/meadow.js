@@ -8,6 +8,7 @@ import { U, World, shared } from '../core/ctx.js';
 import { NOISE, NOISE_TEX, ATMOSPHERE, CLOUD_SHADOW, TERRAIN_LOOKUP, MEADOW, WIND, SHADOW, STRIP, TOWN_SHADOW_V, TOWN_MASK_V } from '../shaders/common.js';
 import { SKY_UNIFORMS } from './sky.js';
 
+const TILES = 4; // tiles per side of a cell; survivors still share one draw
 const SHARED = [...SKY_UNIFORMS, 'uTime', 'uHeightTex', 'uSplatTex', 'uLightTex', 'uWorld', 'uNoiseTex', 'uWakeTex', 'uWake', 'uWind', 'uShadowTex', 'uShadowMat', 'uShadowOn', 'uRider', 'uStripTex',
   'uTownSh0', 'uTownSh1', 'uTownShM0', 'uTownShM1', 'uTownShP', 'uTownMask0', 'uTownMask1', 'uTownRect0', 'uTownRect1'];
 
@@ -94,10 +95,13 @@ const PLACE = /* glsl */`
 uniform vec4 uCell;     // origin.xz, cell size, seed
 uniform vec4 uFade;     // in0, in1, out0, out1
 uniform float uGridN;
-uniform vec3 uCamPos2;
-// stratified position of this instance inside the cell + its random numbers
+uniform vec3 uRange; // first original ID, reciprocal row width, skipped columns
 vec2 placeInstance(out vec4 rnd){
-  float id = float(gl_InstanceID);
+  // Keep the original floating-point ID-to-position calculation: flower hashes
+  // can change even when an alternate calculation differs only in its last bit.
+  // Move a quarter-column inward so highp reciprocal rounding cannot change rows.
+  int row = int((float(gl_InstanceID) + 0.25) * uRange.y);
+  float id = float(int(uRange.x) + gl_InstanceID + row * int(uRange.z));
   vec2 g = vec2(mod(id, uGridN), floor(id / uGridN));
   rnd = hash42(g * 1.37 + uCell.w * vec2(17.13, 91.71) + 3.1);
   vec4 r2 = hash42(g.yx * 2.11 + uCell.w * vec2(5.3, 47.9) + 11.7);
@@ -137,11 +141,9 @@ void main(){
   vec2 uv = worldUV(xz);
   float y = terrainH(xz);
   vec4 splat = textureLod(uSplatTex, uv, 0.0);
-  vec4 light = textureLod(uLightTex, uv, 0.0);
   vec3 root = vec3(xz.x, y, xz.y);
   // in a town nothing grows on the paving, and the houses' shadows fall on what does grow
   splat.a *= 1.0 - smoothstep(0.08, 0.5, townMaskV(xz).a);
-  light.r *= townShadowV(root + vec3(0.0, 0.35, 0.0));
   float d = distance(root, uCamPos);
   float cover = splat.a;
   // ragged edges: blades thin out before the sward ends
@@ -149,6 +151,8 @@ void main(){
   float fade = lodFade(d) * keep;
   // nothing to draw here (bare ground, or outside this shell): skip the wind and wake lookups
   if (fade <= 0.0){ gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  vec4 light = textureLod(uLightTex, uv, 0.0);
+  light.r *= townShadowV(root + vec3(0.0, 0.35, 0.0));
 
   // clumps: neighbours share height and lean
   vec4 cl = hash42(floor(xz / 0.75));
@@ -276,18 +280,17 @@ void main(){
   vec4 rnd;
   vec2 xz = placeInstance(rnd);
   vec2 uv = worldUV(xz);
-  float y = terrainH(xz);
   vec4 splat = textureLod(uSplatTex, uv, 0.0);
-  vec4 light = textureLod(uLightTex, uv, 0.0);
-  vec3 root = vec3(xz.x, y, xz.y);
   // in a town nothing grows on the paving, and the houses' shadows fall on what does grow
   splat.a *= 1.0 - smoothstep(0.08, 0.5, townMaskV(xz).a);
-  light.r *= townShadowV(root + vec3(0.0, 0.35, 0.0));
-  float d = distance(root, uCamPos);
+
   // flowers gather in drifts: denser splat -> more of the candidates bloom
   vec4 r2 = hash42(xz * 3.7 + 1.9);
   float dens = splat.r * splat.a;
   float keep = step(r2.x, dens * 1.08) * step(0.03, dens);
+  if (keep == 0.0){ gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  vec3 root = vec3(xz.x, terrainH(xz), xz.y);
+  float d = distance(root, uCamPos);
   // ---- one continuous field across the shells. Each flower has a rank; the fraction of this
   // shell's candidates that should show falls with distance, and a flower shrinks into the ground
   // as the threshold reaches its rank rather than popping. Where two shells overlap, one's share
@@ -300,6 +303,8 @@ void main(){
   float fade = smoothstep(0.0, 0.3 * thr + 1e-5, thr - rank) * keep;
   // most candidates do not bloom at any one moment: skip the rest of the work for those
   if (fade <= 0.0){ gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  vec4 light = textureLod(uLightTex, uv, 0.0);
+  light.r *= townShadowV(root + vec3(0.0, 0.35, 0.0));
   // those that remain grow with distance, so the cover - and the colour - holds
   float uSize = 1.15 * pow(dn, 0.75);
   float farK = pow(clamp((d - 6.0) / 110.0, 0.0, 1.0), 0.7);
@@ -451,6 +456,9 @@ class Shell {
     this.n = Math.max(2, Math.round(Math.sqrt(def.per * def.cell * def.cell)));
     this.geo = kind === 'grass' ? bladeGeometry(def.segs) : flowerGeometry(def.lod);
     this.geo.instanceCount = this.n * this.n;
+    this.tileSize = Math.ceil(this.n / TILES);
+    this.trimStep = 2 ** Math.floor(Math.log2(this.tileSize));
+    this.entries = [];
     this.pool = [];
     this.meadow = meadow;
     this.active = 0;
@@ -462,7 +470,7 @@ class Shell {
       uCell: { value: new THREE.Vector4() },
       uFade: { value: new THREE.Vector4(...(def.fade || [0, 0, 1e9, 1e9])) },
       uGridN: { value: this.n },
-      uCamPos2: { value: new THREE.Vector3() },
+      uRange: { value: new Float32Array([0, 1 / this.n, 0]) },
     };
     if (this.kind === 'grass') {
       Object.assign(uniforms, { uSegs: { value: def.segs }, uBlade: { value: new THREE.Vector2(def.width, def.height) }, uLeanK: { value: def.lean }, uRoot: { value: def.root } });
@@ -474,7 +482,11 @@ class Shell {
   }
   mesh(i) {
     while (this.pool.length <= i) {
-      const m = new THREE.Mesh(this.geo, this.material());
+      // Cells share the blade/head buffers, but each draw has its own instance count.
+      const geometry = new THREE.InstancedBufferGeometry();
+      geometry.setAttribute('position', this.geo.attributes.position);
+      geometry.setIndex(this.geo.index);
+      const m = new THREE.Mesh(geometry, this.material());
       m.frustumCulled = false;
       m.matrixAutoUpdate = false;
       m.visible = false;
@@ -501,7 +513,10 @@ export class Meadow {
 
   setQuality(name) {
     const q = QUALITY[name] || QUALITY.high;
-    if (this.shells) for (const s of this.shells) { for (const m of s.pool) { this.group.remove(m); m.material.dispose(); } s.geo.dispose(); }
+    if (this.shells) for (const s of this.shells) {
+      for (const m of s.pool) { this.group.remove(m); m.material.dispose(); m.geometry.dispose(); }
+      s.geo.dispose();
+    }
     this.shells = [
       ...grassShells(q.grass).map((d) => new Shell(this, d, 'grass')),
       ...flowerShells(q.flowers).map((d) => new Shell(this, d, 'flower')),
@@ -538,11 +553,85 @@ export class Meadow {
     return false;
   }
 
+  // Submit a row-major rectangle enclosing the potentially visible tiles. It
+  // keeps the original instance order and needs only one draw per parent cell.
+  _selectRange(sh, entry, x0, z0, cam) {
+    const cell = sh.def.cell, spacing = cell / sh.n;
+    // The terrain's leaf bounds include the neighbours needed by bilinear sampling.
+    const leaf = this.terrain.mm[0], scale = leaf.n / World.size;
+    const ix0 = Math.max(0, Math.min(leaf.n - 1, Math.floor((x0 + World.half) * scale)));
+    const iz0 = Math.max(0, Math.min(leaf.n - 1, Math.floor((z0 - spacing + World.half) * scale)));
+    const ix1 = Math.max(ix0, Math.min(leaf.n - 1, Math.floor((x0 + cell + spacing + World.half) * scale)));
+    const iz1 = Math.max(iz0, Math.min(leaf.n - 1, Math.floor((z0 + cell + World.half) * scale)));
+    let low = Infinity, high = -Infinity;
+    for (let z = iz0; z <= iz1; z++) for (let x = ix0; x <= ix1; x++) {
+      const i = z * leaf.n + x;
+      low = Math.min(low, leaf.mn[i]); high = Math.max(high, leaf.mx[i]);
+    }
+    const near = Math.max(0, sh.def.fade ? sh.def.fade[0] : sh.def.near);
+    const far = sh.def.fade ? sh.def.fade[3] : sh.def.far;
+    const dyMin = Math.max(0, low - cam.y, cam.y - high);
+    const dyMax = Math.max(Math.abs(low - cam.y), Math.abs(high - cam.y));
+    // Include bent stems, and the enlarged heads of distant flowers, at the screen edge.
+    const pad = sh.kind === 'grass' ? 1.5 : 3;
+    const box = this._box;
+    // These bounds contain the roots. The frustum test also includes the full plant.
+    const intersects = (xMin, xMax, zMin, zMax) => {
+      const dxMin = Math.max(0, xMin - cam.x, cam.x - xMax);
+      const dzMin = Math.max(0, zMin - cam.z, cam.z - zMax);
+      if (dxMin * dxMin + dzMin * dzMin + dyMin * dyMin > far * far) return false;
+      const dxMax = Math.max(Math.abs(xMin - cam.x), Math.abs(xMax - cam.x));
+      const dzMax = Math.max(Math.abs(zMin - cam.z), Math.abs(zMax - cam.z));
+      if (dxMax * dxMax + dzMax * dzMax + dyMax * dyMax < near * near) return false;
+      box.min.set(xMin - pad, low - pad, zMin - pad);
+      box.max.set(xMax + pad, high + pad, zMax + pad);
+      return this._fr.intersectsBox(box);
+    };
+
+    const mayDraw = (left, right, top, bottom) => {
+      // Keep a small margin for the GPU's float32 conversion to world coordinates.
+      const slack = 0.002;
+      const xMin = x0 + left * spacing - slack, xMax = x0 + right * spacing + slack;
+      const zMin = z0 + top * spacing - slack, zMax = z0 + bottom * spacing + slack;
+      if (intersects(xMin, xMax, zMin - (left === 0 ? spacing : 0), zMax)) return true;
+      // At an exact row boundary, the original GLSL mod can put the first ID
+      // just beyond the right edge of the cell. Test that narrow strip separately.
+      return left === 0 && intersects(x0 + cell - slack, x0 + cell + spacing + slack, zMin - spacing, zMax);
+    };
+
+    let left = sh.n, right = 0, top = sh.n, bottom = 0;
+    for (let z = 0; z < sh.n; z += sh.tileSize) {
+      const zEnd = Math.min(sh.n, z + sh.tileSize);
+      for (let x = 0; x < sh.n; x += sh.tileSize) {
+        const xEnd = Math.min(sh.n, x + sh.tileSize);
+        if (!mayDraw(x, xEnd, z, zEnd)) continue;
+        left = Math.min(left, x);
+        right = Math.max(right, xEnd);
+        top = Math.min(top, z);
+        bottom = zEnd;
+      }
+    }
+    if (right === 0) return 0;
+
+    // Try whole strips first, then individual rows and columns. The remaining
+    // rectangle still uses exactly the original IDs and a single draw call.
+    for (let step = sh.trimStep; step > 0; step >>= 1) {
+      if (left + step < right && !mayDraw(left, left + step, top, bottom)) left += step;
+      if (right - step > left && !mayDraw(right - step, right, top, bottom)) right -= step;
+      if (top + step < bottom && !mayDraw(left, right, top, top + step)) top += step;
+      if (bottom - step > top && !mayDraw(left, right, bottom - step, bottom)) bottom -= step;
+    }
+    entry.offset = top * sh.n + left;
+    entry.width = right - left;
+    return entry.width * (bottom - top);
+  }
+
   update(camera) {
     const cam = camera.position, T = this.terrain;
     this._m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this._fr.setFromProjectionMatrix(this._m, camera.coordinateSystem, camera.reversedDepth);
     const box = this._box;
+    const ground = Math.max(T.heightAt(cam.x, cam.z), 0);
     let cells = 0, blades = 0, flowers = 0;
     for (const sh of this.shells) {
       const { cell, fade } = sh.def;
@@ -552,7 +641,6 @@ export class Meadow {
       const list = this._list;
       list.length = 0;
       // the camera can be far above the ground: nothing to draw then
-      const ground = Math.max(T.heightAt(cam.x, cam.z), 0);
       if (cam.y - ground < R + 30 && !(this.hide && this.hide[sh.kind])) {
         const cx0 = Math.floor((cam.x - R) / cell), cx1 = Math.floor((cam.x + R) / cell);
         const cz0 = Math.floor((cam.z - R) / cell), cz1 = Math.floor((cam.z + R) / cell);
@@ -570,20 +658,31 @@ export class Meadow {
           box.min.set(x0 - 0.5, h - slack, z0 - 0.5);
           box.max.set(x0 + cell + 0.5, h + slack + 1.5, z0 + cell + 0.5);
           if (!this._fr.intersectsBox(box)) continue;
-          list.push({ x0, z0, d2, seed: ((cx * 73856093) ^ (cz * 19349663)) & 0xffff });
+          const slot = list.length;
+          const c = sh.entries[slot] || (sh.entries[slot] = {});
+          c.count = this._selectRange(sh, c, x0, z0, cam);
+          c.x0 = x0; c.z0 = z0; c.d2 = d2;
+          c.seed = ((cx * 73856093) ^ (cz * 19349663)) & 0xffff;
+          list.push(c);
         }
         list.sort((a, b) => a.d2 - b.d2);
       }
       for (let i = 0; i < list.length; i++) {
         const c = list[i], m = sh.mesh(i);
-        m.material.uniforms.uCell.value.set(c.x0, c.z0, cell, c.seed * 0.0137);
+        m.visible = c.count > 0;
+        if (!m.visible) continue;
+        m.geometry.instanceCount = c.count;
+        const uniforms = m.material.uniforms;
+        uniforms.uCell.value.set(c.x0, c.z0, cell, c.seed * 0.0137);
+        uniforms.uRange.value[0] = c.offset;
+        uniforms.uRange.value[1] = 1 / c.width;
+        uniforms.uRange.value[2] = sh.n - c.width;
+        if (sh.kind === 'grass') blades += c.count; else flowers += c.count;
+        cells++;
         m.renderOrder = (sh.kind === 'grass' ? 100 : 60) + Math.min(i, 399) * 0.1;
-        m.visible = true;
       }
       for (let i = list.length; i < sh.active; i++) sh.pool[i].visible = false;
       sh.active = list.length;
-      cells += list.length;
-      if (sh.kind === 'grass') blades += list.length * sh.n * sh.n; else flowers += list.length * sh.n * sh.n;
     }
     this.stats.cells = cells; this.stats.blades = blades; this.stats.flowers = flowers;
   }

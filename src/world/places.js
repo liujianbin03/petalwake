@@ -165,7 +165,7 @@ export class Places {
           const g = o.geometry;
           if (g.attributes.color) { g.setAttribute('aColor', g.attributes.color); g.deleteAttribute('color'); }
           if (!g.attributes.normal) g.computeVertexNormals();
-          g.computeBoundingBox();
+          if (!g.boundingBox) g.computeBoundingBox();
           box.union(g.boundingBox.clone().applyMatrix4(o.matrixWorld));
           const mats = Array.isArray(o.material) ? o.material : [o.material];
           for (const sm of mats) for (const t of [sm.map, sm.normalMap, sm.roughnessMap]) if (t) t.anisotropy = 8;
@@ -304,6 +304,7 @@ export class Places {
   _buildFlora(pl, loaded, group, keepout) {
     const T = this.terrain;
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), p = new THREE.Vector3(), sc = new THREE.Vector3(), tmp = new THREE.Matrix4();
+    const identity = new THREE.Matrix4();
     for (const f of pl.def.flora || []) {
       const model = loaded[f.model];
       if (!model || !Array.isArray(f.center) || !(f.count > 0)) continue;
@@ -312,8 +313,12 @@ export class Places {
       const [cx, cz] = f.center, rad = f.radius || 8, inner = f.inner || 0, clump = f.clump || 0;
       const [s0, s1] = Array.isArray(f.scale) ? f.scale : [f.scale ?? 1, f.scale ?? 1];
       const n = Math.min(f.count | 0, 4000);
-      const mats = [], tint = new Float32Array(n * 4), spots = [];
-      for (let tries = 0; mats.length < n && tries < n * 12; tries++) {
+      const batches = prims.map(prim => ({
+        prim, matrices: new Float32Array(n * 16), local: prim.matrix.equals(identity) ? null : prim.matrix,
+      }));
+      const tint = new Float32Array(n * 4), spots = f.shed ? [] : null;
+      let count = 0;
+      for (let tries = 0; count < n && tries < n * 12; tries++) {
         const a = R() * 6.2831853, rr = Math.sqrt(inner * inner + (rad * rad - inner * inner) * R());
         const x = cx + Math.cos(a) * rr, z = cz + Math.sin(a) * rr;
         const r1 = R(), r2 = R(), r3 = R(), r4 = R();
@@ -326,15 +331,19 @@ export class Places {
         if (blocked) continue;
         const s = s0 + (s1 - s0) * Math.pow(r2, 1.35);
         q.setFromEuler(e.set((r3 - 0.5) * 0.24, R() * 6.2831853, (r4 - 0.5) * 0.24, 'YXZ'));
-        mats.push(new THREE.Matrix4().compose(p.set(x, h + (f.lift || 0), z), q, sc.set(s, s, s)));
-        const i = mats.length - 1, v = 0.86 + 0.28 * R(), hue = (R() - 0.5) * 0.14;
+        m4.compose(p.set(x, h + (f.lift || 0), z), q, sc.set(s, s, s));
+        for (const batch of batches) {
+          const matrix = batch.local ? tmp.multiplyMatrices(m4, batch.local) : m4;
+          matrix.toArray(batch.matrices, count * 16);
+        }
+        const i = count++, v = 0.86 + 0.28 * R(), hue = (R() - 0.5) * 0.14;
         tint[i * 4] = v * (1 + hue); tint[i * 4 + 1] = v; tint[i * 4 + 2] = v * (1 - hue); tint[i * 4 + 3] = R();
-        spots.push(x, h + (f.lift || 0), z, s);
+        if (spots) spots.push(x, h + (f.lift || 0), z, s);
       }
-      if (!mats.length) continue;
-      const aTint = new THREE.InstancedBufferAttribute(tint.subarray(0, mats.length * 4), 4);
-      const entry = { meshes: [], n: mats.length, cx, cz, rad, lod0: info.lod0 ?? 70 };
-      for (const prim of prims) {
+      if (!count) continue;
+      const aTint = new THREE.InstancedBufferAttribute(tint.subarray(0, count * 4), 4);
+      const entry = { meshes: [], n: count, cx, cz, rad, lod0: info.lod0 ?? 70 };
+      for (const { prim, matrices } of batches) {
         // share the vertex buffers, add the per-plant tint
         const g = new THREE.BufferGeometry();
         g.setIndex(prim.geometry.index);
@@ -343,8 +352,8 @@ export class Places {
         g.boundingBox = prim.geometry.boundingBox; g.boundingSphere = prim.geometry.boundingSphere;
         g.setAttribute('aTint', aTint);
         const mat = this._material({ geometry: g, src: prim.src }, info, 'flora');
-        const mesh = new THREE.InstancedMesh(g, mat, mats.length);
-        mats.forEach((m, i) => mesh.setMatrixAt(i, tmp.multiplyMatrices(m, prim.matrix)));
+        const mesh = new THREE.InstancedMesh(g, mat, count);
+        mesh.instanceMatrix.array.set(matrices.subarray(0, count * 16));
         mesh.instanceMatrix.needsUpdate = true;
         mesh.computeBoundingSphere();
         mesh.boundingSphere.radius += 3 + info.height * 3;
@@ -353,7 +362,7 @@ export class Places {
         entry.meshes.push(mesh);
       }
       pl.flora.push(entry);
-      if (f.shed) pl.shed.push({ spots, n: mats.length, last: new Float32Array(mats.length).fill(-1e3), height: (f.shed.height ?? info.height), color: f.shed.color || [1, 1, 1], kind: f.shed.kind || 'fluff', reach: f.shed.reach ?? 3.2 });
+      if (f.shed) pl.shed.push({ spots, n: count, last: new Float32Array(count).fill(-1e3), height: (f.shed.height ?? info.height), color: f.shed.color || [1, 1, 1], kind: f.shed.kind || 'fluff', reach: f.shed.reach ?? 3.2 });
     }
   }
 
