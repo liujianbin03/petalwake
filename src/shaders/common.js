@@ -1,5 +1,6 @@
 // GLSL building blocks shared by every material so sky, haze, lighting and the meadow palette
 // agree everywhere by construction.
+import { CLOUD_MIN_H, CLOUD_MAX_H, DENSITY, SHADE_SUN } from '../world/cloudfield.js';
 
 export const NOISE = /* glsl */`
 float hash11(float p){ p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
@@ -48,6 +49,11 @@ uniform vec3 uAmbSky;
 uniform vec3 uAmbGround;
 uniform vec4 uFog;
 uniform vec3 uCamPos;
+uniform vec4 uCloudFlow;
+
+vec2 cloudSourceXZ(vec2 worldXZ){
+  return mat2(uCloudFlow.x, uCloudFlow.y, -uCloudFlow.y, uCloudFlow.x) * worldXZ + uCloudFlow.zw;
+}
 
 // Clear-sky radiance for a view direction (no sun disc, no clouds).
 vec3 skyBase(vec3 d){
@@ -80,16 +86,102 @@ vec3 applyAtmosphere(vec3 col, vec3 P){
   return col * ext + ins * (1.0 - ext);
 }
 
-// Soft cloud shadows drifting over the land and sea.
+// Soft cloud shadows drifting over the land and sea (defined in CLOUD_SHADOW).
 float cloudShadow(vec2 xz, float time);
 `;
 
+/**
+ * Cloud shadows, read off the weather map (world/cloudfield.js). Every material that shades the
+ * ground or the sea includes this after NOISE; the uniforms come in through SKY_UNIFORMS.
+ */
 export const CLOUD_SHADOW = /* glsl */`
+uniform sampler2DArray uCloudMap;   // the weather: layer 0 drifts downwind, layer 1 is anchored to the land
+uniform vec4 uCloudXform;           // wind dir / map size (xy), -drift along the wind / map size (z), 0.5 (w)
+uniform vec4 uCloudShade;           // x: how dark the shade gets; yz: centre, w: radius of the anchored cells
+
+// The local clouds thin out over a ring round the island and leave the horizon to the baked deck.
+// It is measured from where you are, not baked into the map, so it stays put while the map drifts.
+float cloudRing(vec2 xz){
+  return 1.0 - smoothstep(6200.0, 6800.0, length(xz));
+}
+
+// Map coordinates of a world position. The map's axes follow the wind (u downwind, v across it) and
+// the weather slides along u, so a cloud stays on its wind line. drifted = 1 reads the moving
+// weather where it has got to, 0 the anchored layer where it stands. (Not to be confused with
+// sky.js's cloudUV, which maps a view direction on to the baked deck.)
+vec2 weatherUV(vec2 xz, float drifted){
+  float u = dot(xz, uCloudXform.xy);
+  float v = dot(xz, vec2(uCloudXform.y, -uCloudXform.x));
+  return vec2(u + uCloudXform.z * drifted, v) + uCloudXform.w;
+}
+
+// Weather at a world position: coverage, base / 4, top / 4, shade. (The cloud volume reads it too.)
+// lod picks the map's sharpness: 0 is the 32 m texels, each level halves them.
+vec4 cloudWeather(vec2 xz, float lod){
+  float ring = cloudRing(xz);
+  vec4 w = textureLod(uCloudMap, vec3(weatherUV(xz, 1.0), 0.0), lod);
+  w.r *= ring;
+  vec2 d = xz - uCloudShade.yz;
+  if (dot(d, d) < uCloudShade.w * uCloudShade.w){
+    vec4 a = textureLod(uCloudMap, vec3(weatherUV(xz, 0.0), 1.0), lod);
+    w = a.r > w.r ? a : w;
+  }
+  return w;
+}
+
 float cloudShadow(vec2 xz, float time){
-  vec2 p = xz * 0.00042 + vec2(time * 0.0036, time * 0.0021);
-  float n = fbm4(p * 2.0 + 3.7);
-  n = n * 0.72 + 0.28 * fbm2(p * 7.0 - 1.3);
-  return mix(0.50, 1.0, smoothstep(0.50, 0.30, n));
+  vec2 uv = weatherUV(xz, 1.0);
+  // the map already holds, for every patch of ground, how much cloud stands between it and the sun
+  // the cloud that throws this shade stands up-sun of the ground it falls on, about 380 m up
+  float s = texture(uCloudMap, vec3(uv, 0.0)).a * cloudRing(xz + uSunDir.xz / max(uSunDir.y, 0.18) * 380.0);
+  vec2 d = xz - uCloudShade.yz;
+  if (dot(d, d) < uCloudShade.w * uCloudShade.w) s = max(s, texture(uCloudMap, vec3(weatherUV(xz, 0.0), 1.0)).a);
+  // a texel is 32 m across: rough up the edge so it is not the map's own
+  s += (fbm2(uv * 173.0) - 0.5) * 0.22;
+  return ${SHADE_SUN.toFixed(2)} - uCloudShade.x * smoothstep(0.10, 0.62, s);
+}
+`;
+
+// The local clouds as the water sees them in its mirror: where the mirrored ray crosses the slab of
+// air they live in, what the weather map says stands there and how much of the ray that cloud
+// takes up. Weather and height only: no shape noise and no light march, because water is a hot path.
+const CLOUD_FADE1 = 6500.0;         // metres: matches world/cloudvolume.js, past this the baked deck does the work
+export const CLOUD_REFLECT = /* glsl */`
+uniform float uCloudVolOn;          // 1 while the local clouds are being drawn at all
+float cloudHg(float mu, float g){ float g2 = g * g; return (1.0 - g2) / (12.566 * pow(1.0 + g2 - 2.0 * g * mu, 1.5)); }
+// origin is the point on the water, d the normalised, upward mirror ray. Premultiplied.
+vec4 sampleLocalClouds(vec3 origin, vec3 d){
+  if (uCloudVolOn < 0.5 || d.y <= 0.01 || origin.y >= ${CLOUD_MAX_H.toFixed(1)}) return vec4(0.0);
+  float t0 = max((${CLOUD_MIN_H.toFixed(1)} - origin.y) / d.y, 0.0);
+  float t1 = min((${CLOUD_MAX_H.toFixed(1)} - origin.y) / d.y, ${CLOUD_FADE1.toFixed(1)});
+  if (t1 <= t0) return vec4(0.0);
+  // three looks along the stretch of the ray that lies in that slab
+  float span = t1 - t0, od = 0.0, shade = 0.0, far = t0, hfw = 0.0;
+  for (int i = 0; i < 3; i++){
+    float t = t0 + (0.15 + 0.35 * float(i)) * span;
+    vec4 w = cloudWeather((origin + d * t).xz, log2(max(span / 90.0, 1.0)));
+    if (w.r < 0.004) continue;
+    vec3 p = origin + d * t;
+    // (the real cloud reaches 50..112 % of the map's height depending on the noise: the mean of that)
+    float base = w.g * 1020.0, thick = max(w.b * 1020.0 - base, 1.0) * ${((DENSITY.tower0 + DENSITY.tower1) / 2).toFixed(2)};
+    float hf = (p.y - base) / thick;
+    if (hf <= 0.0 || hf >= 1.0) continue;
+    // the same vertical profile as the volume pass: a flat base that fills in over a few metres, a rounded top
+    float profile = smoothstep(0.0, ${DENSITY.base.toFixed(1)}, p.y - base) * (1.0 - smoothstep(${DENSITY.crown.toFixed(2)}, 1.0, hf));
+    // how far the ray has in cloud either side of this point, at this steepness
+    float chord = min(2.0 * min(hf, 1.0 - hf) * thick / d.y, span * 0.5);
+    float o = 0.9 * w.r * profile * chord;
+    if (o > od){ od = o; shade = w.a; far = t; hfw = hf; }
+  }
+  if (od <= 0.0) return vec4(0.0);
+  float a = (1.0 - exp(-od * 0.010)) * (1.0 - smoothstep(${(4500).toFixed(1)}, ${CLOUD_FADE1.toFixed(1)}, far));
+  // seen from below: the base, as the volume pass lights it (the weather's baked shade stands in for the light march)
+  float mu = clamp(dot(d, uSunDir), -1.0, 1.0);
+  float phase = 0.74 + 2.3 * min(cloudHg(mu, 0.80), 1.4) + 0.5 * cloudHg(mu, -0.3);
+  // (the volume pass keeps a floor under the sun's share for the light that scatters through: 0.62 * exp(-od / 4.5))
+  float beer = max(exp(-shade * 3.0), 0.62 * exp(-shade * 0.66));
+  vec3 S = (uSunColor * beer * phase * 0.40 + (uAmbSky * 0.95 + uAmbGround * 0.30) * (0.75 + 0.25 * hfw) * 0.55) * 0.8;
+  return vec4(S * a, a);
 }
 `;
 

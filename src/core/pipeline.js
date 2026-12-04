@@ -1,6 +1,6 @@
 // Frame pipeline:
-//   world (HDR, MSAA, depth) -> camera motion blur -> rider + particles drawn sharp on top
-//   -> bloom pyramid -> god rays -> lens (distortion, fringe, vignette) + grade + tonemap.
+//   world (HDR, MSAA, depth) -> local clouds over it -> camera motion blur -> rider + particles drawn
+//   sharp on top -> bloom pyramid -> god rays -> lens (distortion, fringe, vignette) + grade + tonemap.
 import * as THREE from 'three';
 import { U } from './ctx.js';
 import { TONEMAP } from '../shaders/common.js';
@@ -15,6 +15,8 @@ const FSV = /* glsl */`varying vec2 vUv; void main(){ vUv = position.xy * 0.5 + 
 function pass(fragmentShader, uniforms) {
   return new THREE.ShaderMaterial({ uniforms, vertexShader: FSV, fragmentShader, depthTest: false, depthWrite: false });
 }
+// what a sampler reads before anything is bound to it: transparent black
+const blankTex = () => { const t = new THREE.DataTexture(new Uint8Array(4), 1, 1); t.needsUpdate = true; return t; };
 
 export class Pipeline {
   constructor(renderer) {
@@ -49,10 +51,16 @@ export class Pipeline {
     const depthU = { value: null };
     this.uDepth = depthU;
     this.uScene = { value: null };
+    // the local clouds (world/cloudvolume.js), composited by the blur quad; null until main.js attaches one
+    this.clouds = null;
+    this.uCloud = { value: blankTex() };
 
     this.blurMat = pass(BLUR_FRAG, {
       tColor: this.uScene,
       tDepth: depthU,
+      tCloud: this.uCloud,
+      uCloudOn: { value: 0 },
+      uCloudTexel: { value: new THREE.Vector2(1, 1) },
       uInvViewProj: { value: this.invViewProj },
       uPrevViewProj: { value: this.prevViewProj },
       uStrength: { value: 0 },
@@ -83,6 +91,8 @@ export class Pipeline {
       uExposure: { value: 1 }, uBloom: { value: 0.08 }, uDistort: { value: 0.1 }, uFringe: { value: 0.002 }, uVignette: { value: 0.3 },
       uRays: { value: 0.5 }, uSunColor: U.uSunColor, uSat: { value: 1.1 }, uContrast: { value: 1.05 }, uRes: { value: this.size }, uTime: U.uTime,
       uSpeed: { value: 0 }, uFade: { value: 1 },
+      // in a local cloud, and the mist it leaves on the lens (world/cloudvolume.js)
+      uCloudInside: { value: 0 }, uCloudLens: { value: 0 },
     });
     this.fade = 1;
   }
@@ -123,6 +133,7 @@ export class Pipeline {
     this.raysRT = packed ? null : new THREE.WebGLRenderTarget(W >> 1, H >> 1, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
     this.uDepth.value = depth;
     this.uScene.value = this.sceneRT.texture;
+    this.clouds?.setSize(W, H);
   }
 
   dispose() {
@@ -149,7 +160,18 @@ export class Pipeline {
     r.setRenderTarget(this.sceneRT);
     r.render(world, camera);
 
-    // 2 + 3. motion-blurred world, then the sharp layer, in one pass
+    // 1.5 the local clouds, ray-marched against the world's depth into their own half-resolution target
+    const clouds = this.clouds;
+    if (clouds && clouds.on && clouds.rt) {
+      clouds.render(r, camera, this.sceneRT, this.invViewProj);
+      this.uCloud.value = clouds.texture;
+      this.blurMat.uniforms.uCloudOn.value = 1;
+      this.blurMat.uniforms.uCloudTexel.value.set(1 / clouds.size.x, 1 / clouds.size.y);
+    } else {
+      this.blurMat.uniforms.uCloudOn.value = 0;
+    }
+
+    // 2 + 3. motion-blurred world with the clouds over it, then the sharp layer, in one pass
     const shutter = dt > 0 ? Math.min((1 / 60) / dt, 2.0) : 1.0; // constant apparent streak length regardless of frame rate
     this.blurMat.uniforms.uStrength.value = this.hasPrev ? p.blur * 0.62 * shutter : 0;
     r.setRenderTarget(this.compRT);
@@ -213,6 +235,9 @@ precision highp float;
 varying vec2 vUv;
 uniform sampler2D tColor;
 uniform sampler2D tDepth;
+uniform sampler2D tCloud;      // the local clouds, premultiplied, at half resolution
+uniform float uCloudOn;
+uniform vec2 uCloudTexel;      // 1 / size of that target
 uniform mat4 uInvViewProj;
 uniform mat4 uPrevViewProj;
 uniform float uStrength;
@@ -225,35 +250,45 @@ void main(){
   c0.rgb = safe(c0.rgb);
   float z = texture(tDepth, vUv).r;
   gl_FragDepth = z;
-  if (uStrength <= 0.0){ gl_FragColor = c0; return; }
-  vec4 clip = vec4(vUv * 2.0 - 1.0, z * 2.0 - 1.0, 1.0);
-  #ifdef REVERSED
-  clip.z = z;
-  #endif
-  vec4 wp = uInvViewProj * clip;
-  wp /= wp.w;
-  vec4 pc = uPrevViewProj * vec4(wp.xyz, 1.0);
-  vec2 prevUv = pc.xy / pc.w * 0.5 + 0.5;
-  vec2 vel = (vUv - prevUv) * uStrength;
-  if (pc.w <= 0.0) vel = vec2(0.0);
-  // clamp the streak so near-ground pixels do not smear across the whole frame
-  float len = length(vel * uRes);
-  float maxLen = 0.085 * uRes.y;
-  if (len > maxLen) vel *= maxLen / len;
-  if (len < 0.6){ gl_FragColor = c0; return; }
-  const int TAPS = 13;
-  float j = ign(gl_FragCoord.xy + fract(uTime) * 61.0) - 0.5;
-  vec3 acc = vec3(0.0);
-  float wsum = 0.0;
-  for (int i = 0; i < TAPS; i++){
-    float t = (float(i) + j) / float(TAPS - 1) - 0.5;
-    vec2 uv = vUv + vel * t;
-    vec3 s = safe(texture(tColor, clamp(uv, 0.001, 0.999)).rgb);
-    // highlights streak further (keeps sparkles on water and petals lively)
-    float w = 1.0 + dot(s, vec3(0.2126, 0.7152, 0.0722)) * 0.35;
-    acc += s * w; wsum += w;
+  vec3 scene = c0.rgb;
+  if (uStrength > 0.0){
+    vec4 clip = vec4(vUv * 2.0 - 1.0, z * 2.0 - 1.0, 1.0);
+    #ifdef REVERSED
+    clip.z = z;
+    #endif
+    vec4 wp = uInvViewProj * clip;
+    wp /= wp.w;
+    vec4 pc = uPrevViewProj * vec4(wp.xyz, 1.0);
+    vec2 prevUv = pc.xy / pc.w * 0.5 + 0.5;
+    vec2 vel = (vUv - prevUv) * uStrength;
+    if (pc.w <= 0.0) vel = vec2(0.0);
+    // clamp the streak so near-ground pixels do not smear across the whole frame
+    float len = length(vel * uRes);
+    float maxLen = 0.085 * uRes.y;
+    if (len > maxLen) vel *= maxLen / len;
+    if (len >= 0.6){
+      const int TAPS = 13;
+      float j = ign(gl_FragCoord.xy + fract(uTime) * 61.0) - 0.5;
+      vec3 acc = vec3(0.0);
+      float wsum = 0.0;
+      for (int i = 0; i < TAPS; i++){
+        float t = (float(i) + j) / float(TAPS - 1) - 0.5;
+        vec2 uv = vUv + vel * t;
+        vec3 s = safe(texture(tColor, clamp(uv, 0.001, 0.999)).rgb);
+        // highlights streak further (keeps sparkles on water and petals lively)
+        float w = 1.0 + dot(s, vec3(0.2126, 0.7152, 0.0722)) * 0.35;
+        acc += s * w; wsum += w;
+      }
+      scene = acc / wsum;
+    }
   }
-  gl_FragColor = vec4(acc / wsum, 1.0);
+  // the local clouds go over the (blurred) world. They are premultiplied: where they cover, they
+  // replace the scene. The blur stays a property of the world; the clouds are soft and keep still.
+  // They come from a coarser target: four taps round each pixel keep its grid out of the picture.
+  vec4 cl = uCloudOn * 0.25 * (
+    texture(tCloud, vUv + uCloudTexel * vec2( 0.5,  0.5)) + texture(tCloud, vUv + uCloudTexel * vec2(-0.5,  0.5)) +
+    texture(tCloud, vUv + uCloudTexel * vec2( 0.5, -0.5)) + texture(tCloud, vUv + uCloudTexel * vec2(-0.5, -0.5)));
+  gl_FragColor = vec4(cl.rgb + scene * (1.0 - cl.a), 1.0);
 }
 `;
 
@@ -376,8 +411,32 @@ uniform float uExposure, uBloom, uDistort, uFringe, uVignette, uRays, uSat, uCon
 uniform vec3 uSunColor;
 uniform vec2 uRes;
 uniform float uTime;
+uniform float uCloudInside, uCloudLens;
 ${TONEMAP}
 float ign(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+// Mist off the cloud on the lens: a few soft beads with a tail above each, sliding down the frame and
+// leaning with the wind. Nothing over the middle of the view, more toward the edges. Where each one
+// starts and how fast it goes is fixed per bead (brightness, start height, speed, width).
+const vec4 DROPS[8] = vec4[8](vec4(0.1047, 0.9358, 0.0901, 0.0048), vec4(0.8001, 0.1207, 0.0843, 0.0104), vec4(0.6297, 0.8304, 0.0919, 0.0090), vec4(0.7785, 0.1733, 0.0800, 0.0102), vec4(0.5624, 0.0673, 0.0740, 0.0085), vec4(0.9819, 0.9452, 0.0473, 0.0119), vec4(0.9179, 0.1991, 0.0911, 0.0113), vec4(0.8223, 0.7282, 0.0422, 0.0106));
+vec3 cloudLens(vec3 col){
+  if (uCloudLens < 0.003) return col;
+  vec2 as = vec2(uRes.x / uRes.y, 1.0);
+  float edge = smoothstep(0.10, 0.60, length((vUv - 0.5) * as));
+  if (edge < 0.002) return col;
+  float m = 0.0;
+  for (int i = 0; i < 8; i++){
+    vec4 d4 = DROPS[i];
+    float y = 1.25 - fract(d4.y + uTime * d4.z) * 1.5;
+    float x = d4.x + (y - 0.5) * 0.35 * (d4.x - 0.5) + sin(y * 9.0 + float(i)) * 0.006;
+    vec2 d = vec2(vUv.x - x, vUv.y - y) * as;
+    float w = d4.w;
+    // long above the bead, short below it
+    float e = d.x * d.x / (w * w) + d.y * d.y * (d.y > 0.0 ? 40.0 : 400.0);
+    m += (0.5 + 0.5 * d4.y) / (1.0 + e * e);
+  }
+  m = clamp(m, 0.0, 1.0) * edge * (0.15 + 0.20 * uCloudLens) * uCloudLens;
+  return mix(col, vec3(0.90, 0.93, 0.96), m);
+}
 vec2 lens(vec2 uv, float k){
   // barrel distortion, normalised to the frame diagonal so corners stay put at any aspect ratio
   vec2 c = uv - 0.5;
@@ -418,6 +477,9 @@ void main(){
   col += (l - 0.5) * vec3(0.012, 0.004, -0.016);
   col = clamp(col, 0.0, 1.0);
   col = toSRGB(col);
+  // in cloud: the mist lifts the shadows a little, and what it left on the lens runs down it
+  col = mix(col, vec3(0.82, 0.86, 0.90), uCloudInside * 0.08);
+  col = cloudLens(col);
   col += (ign(gl_FragCoord.xy + fract(uTime) * 100.0) - 0.5) / 255.0;   // dither away banding in the sky
   gl_FragColor = vec4(col * uFade, 1.0);
 }

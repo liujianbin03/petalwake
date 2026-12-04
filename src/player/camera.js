@@ -35,6 +35,8 @@ export class ChaseCamera {
     this.fov = 70;
     this.fovOut = 70;
     this.shake = 0;
+    this.cloudInside = 0;   // 0..1, set each step: is the camera in a local cloud
+    this.cloudK = 0;
     this.orbit = 0;         // title-screen orbit angle offset
     this.orbitPitch = 0;
     this._target = new THREE.Vector3();
@@ -178,6 +180,14 @@ export class ChaseCamera {
     const s = this.shake;
     p.x += (Math.sin(time * 37.1) + Math.sin(time * 61.7)) * 0.5 * s;
     p.y += (Math.sin(time * 43.3 + 1) + Math.sin(time * 71.9)) * 0.5 * s;
+    // in cloud: a fine unsteadiness on top of it, more of it at speed; off while the landing camera circles
+    const ci = this.cloudInside;
+    const st = Math.min(1, Math.max(0, (f.speed / 60 - 0.3) / 0.6));
+    const want = ci > 0.05 && !this.cine.on ? ci * (0.35 + 0.65 * st * st * (3 - 2 * st)) : 0;
+    this.cloudK = damp(this.cloudK, want, 3, dt);
+    const cq = this.cloudK;
+    p.x += (Math.sin(time * 23.7) + Math.sin(time * 41.1 + 2.0)) * 0.022 * cq;
+    p.y += (Math.sin(time * 31.3 + 1.0) + Math.sin(time * 53.7)) * 0.022 * cq;
 
     cam.position.copy(p);
     const t = this._target.set(
@@ -187,7 +197,7 @@ export class ChaseCamera {
     cam.up.copy(this._up);
     cam.lookAt(t);
     // roll about the view axis
-    this._q.setFromAxisAngle(this._z, -this.roll + Math.sin(time * 29.0) * s * 0.06);
+    this._q.setFromAxisAngle(this._z, -this.roll + Math.sin(time * 29.0) * s * 0.06 + Math.sin(time * 19.3) * 0.004 * cq);
     cam.quaternion.multiply(this._q);
     this.fovOut = this.fov;
 

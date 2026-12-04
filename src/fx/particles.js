@@ -46,7 +46,7 @@ export class Flakes {
     g.instanceCount = 0;
     this.geo = g;
     this.material = new THREE.ShaderMaterial({
-      uniforms: { ...shared(...SKY_UNIFORMS, 'uTime') },
+      uniforms: { ...shared(...SKY_UNIFORMS, 'uTime', 'uCloudInside') },
       vertexShader: /* glsl */`
         precision highp float;
         attribute vec4 iPos, iQuat, iCol, iMisc;   // misc: kind, aspect, seed, sun
@@ -92,6 +92,7 @@ export class Flakes {
         varying vec4 vMisc;
         ${NOISE}
         ${ATMOSPHERE}
+        uniform float uCloudInside;   // 0..1: the camera is in a local cloud
         void main(){
           float kind = vMisc.x;
           vec3 V = normalize(uCamPos - vWorld);
@@ -130,7 +131,7 @@ export class Flakes {
             thin = 0.0;
             alb *= 0.8 + 0.4 * hash12(floor(vUv * 5.0) + vMisc.z * 91.0);
           }
-          alpha *= vCol.a;
+          alpha *= vCol.a * (1.0 - 0.5 * uCloudInside);
           if (alpha < 0.02) discard;
           if (thin > 0.5 && dot(N, V) < 0.0) N = -N;
           float sun = vMisc.w;
@@ -141,6 +142,8 @@ export class Flakes {
           vec3 col = alb * uSunColor * (dif + back * 0.95) * sun;
           col += alb * mix(uAmbGround, uAmbSky, N.y * 0.5 + 0.5) * (thin > 0.5 ? 1.15 : 0.9);
           col = applyAtmosphere(col, vWorld);
+          // in cloud the mist is between the lens and everything near it: petals and grit go pale
+          col = mix(col, uSkyHorizon * 1.4, 0.6 * uCloudInside);
           gl_FragColor = vec4(col, alpha);
         }
       `,
@@ -312,7 +315,7 @@ export class Sprites {
     this.camVel = new THREE.Vector3();
     this.material = new THREE.ShaderMaterial({
       uniforms: {
-        ...shared(...SKY_UNIFORMS, 'uTime', 'uNoiseTex'),
+        ...shared(...SKY_UNIFORMS, 'uTime', 'uNoiseTex', 'uCloudInside'),
         tDepth: depthUniform,
         uCamVel: { value: this.camVel },
         uDepth: { value: new THREE.Vector3(0.3, 60000, 0) },   // near, far, reversed
@@ -362,6 +365,7 @@ export class Sprites {
         uniform sampler2D uNoiseTex;
         uniform vec3 uDepth;
         uniform vec2 uRes;
+        uniform float uCloudInside;
         ${NOISE}
         ${ATMOSPHERE}
         float viewZ(float d){
@@ -389,9 +393,10 @@ export class Sprites {
           float soft = clamp((scene - vViewZ) / max(vMisc.w, 0.02), 0.0, 1.0);
           // big soft things dissolve well before they reach the lens (the wake carries them toward it)
           float nearFade = smoothstep(0.35, 1.2 + vSize * 1.5, vViewZ);
-          a *= vCol.a * soft * nearFade;
+          // ...and in cloud the mist is between the lens and them: they go pale and thin
+          a *= vCol.a * soft * nearFade * (1.0 - 0.4 * uCloudInside);
           if (a < 0.003) discard;
-          vec3 col = applyAtmosphere(vCol.rgb, vWorld);
+          vec3 col = mix(applyAtmosphere(vCol.rgb, vWorld), uSkyHorizon * 1.4, 0.5 * uCloudInside);
           gl_FragColor = vec4(col * a, a * (1.0 - vMisc.y));
         }
       `,

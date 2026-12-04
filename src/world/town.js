@@ -8,6 +8,7 @@
 // It also answers two questions for the rest of the game: where the rider can land (pads), and how
 // high the roofs are at a point (heightAt), which is what the broom collides with.
 import * as THREE from 'three';
+import { assetBuffer } from '../core/asset-url.js';
 import { U, shared } from '../core/ctx.js';
 import { NOISE, NOISE_TEX, ATMOSPHERE, CLOUD_SHADOW, TERRAIN_LOOKUP, WIND, SHADOW, TOWN_SHADOW } from '../shaders/common.js';
 import { SKY_UNIFORMS } from './sky.js';
@@ -35,7 +36,10 @@ export class Town {
     const [mats, tiles] = await Promise.all([materialArrays(`${base}/town/tex`), fetch(`${base}/town/tex/materials.json`).then((r) => r.json())]);
     town._material(mats, tiles);
     await Promise.all(index.towns.map(async (t) => {
-      const [meta, buf] = await Promise.all([fetch(`${base}/town/${t.id}.json`).then((r) => r.json()), fetch(`${base}/town/${t.id}.bin`).then((r) => r.arrayBuffer())]);
+      const [meta, buf] = await Promise.all([
+        fetch(`${base}/town/${t.id}.json`).then((r) => r.json()),
+        assetBuffer(`${base}/town/${t.id}.bin`),
+      ]);
       town._add(meta, buf);
     }));
     return town;

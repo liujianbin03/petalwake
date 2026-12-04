@@ -1,5 +1,6 @@
 // Terrain: baked heightfield + CDLOD quadtree mesh + the material that paints meadow, cliff, beach.
 import * as THREE from 'three';
+import { assetBuffer, assetUrl } from '../core/asset-url.js';
 import { U, World, shared } from '../core/ctx.js';
 import { NOISE, NOISE_TEX, ATMOSPHERE, CLOUD_SHADOW, TERRAIN_LOOKUP, MEADOW, SHADOW, STRIP, TOWN_SHADOW, TOWN_MASK } from '../shaders/common.js';
 import { SKY_UNIFORMS } from './sky.js';
@@ -115,9 +116,9 @@ export class Terrain {
   static async load(renderer, base = './assets') {
     const meta = await (await fetch(`${base}/terrain/meta.json`)).json();
     const [buf, splatImg, lightImg, tintImg, mats] = await Promise.all([
-      fetch(`${base}/terrain/height.u16`).then((r) => r.arrayBuffer()),
+      assetBuffer(`${base}/terrain/height.u16`),
       loadImage(`${base}/terrain/splat.png`),
-      loadImage(`${base}/terrain/light.png`),
+      loadImage(assetUrl(`${base}/terrain/light.png`)),
       loadImage(`${base}/terrain/tint.png`),
       materialArrays(`${base}/textures`),
     ]);

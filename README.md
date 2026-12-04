@@ -86,6 +86,18 @@ over HTTP; opening `index.html` from disk will not load the modules).
 
 Options in the URL: `?q=low|medium|high` sets the meadow density, `?dpr=1.5` sets the pixel ratio,
 `?noscale` turns off the automatic resolution scaling, `?play` skips the title screen.
+`?clouds=off|low|high` sets the local clouds: `high` (the default) is 0.5× resolution with 40
+steps, `low` is 0.34× with 24 steps and a wake that only carves, and `off` leaves the baked sky and
+the weather-map cloud shadows. `?q=low` makes `low` the default. When the automatic scaling is on and
+the frame stays over 1/48 s for three seconds, the clouds step down to `low` before the resolution
+does, and go back up once the resolution has been full for ten seconds under 1/57 s.
+
+With `?debug` in the URL, `window.PW` exposes the cloud model for the console:
+`PW.cloudfield.cells()` lists the cloud cells, `PW.cloudfield.sample(x, z)` and
+`PW.cloudfield.debugShadow(x, z)` give the weather and the shade at a point, `PW.clouds.enter(i, m)`
+puts the broom `m` metres upwind of cell `i`, `PW.clouds.lookBack(s)` looks back down the tunnel it
+has just cut, `PW.clouds.stats()` reports the pass, `PW.clouds.wakeDebug(true)` dyes the carved cloud
+and `PW.clouds.setQuality()` changes the tier.
 
 It has been developed and checked in Chrome only.
 
@@ -126,7 +138,22 @@ shaders for nearly all of it.
   sampling to hide tiling.
 - **Sea, river, sky** ([src/world/water.js](src/world/water.js),
   [src/world/river.js](src/world/river.js), [src/world/clouds.js](src/world/clouds.js)). Gerstner
-  swell with shore surf and reflections; ray-marched clouds baked into a sky texture at load.
+  swell with shore surf and reflections. Ray-marched cumulus and high cirrus are baked at load
+  and drift at different speeds over the island. The sea and river reflect both moving layers.
+- **Local clouds** ([src/world/cloudfield.js](src/world/cloudfield.js),
+  [src/world/cloudvolume.js](src/world/cloudvolume.js), [src/fx/cloudfx.js](src/fx/cloudfx.js)).
+  The clouds you can fly through are volumes, not backdrop. A tileable 512² weather map says where
+  each cloud stands, how high its base and top are, and how much cloud lies between each patch of
+  ground and the sun: the map drifts downwind, and its second layer holds the cells that are anchored
+  to the land, such as the cap on the summit. The clouds themselves are ray-marched at half
+  resolution (0.34× on the low tier) through the 40–900 m slab of air they live in, clipped against
+  the scene depth and composited over the world; they thin out between 4.5 and 6.5 km and hand the
+  horizon to the baked deck. The same map throws the cloud shadows on the ground and gives the sea
+  and river their reflections of the clouds overhead. The broom's wake tears a tunnel through any
+  cloud it crosses, along its last 24 wake stations, which rolls at the rim and closes as the wake
+  ages. Inside a cloud the camera is unsteady, the wind is muffled, the direct sun on the rider drops,
+  mist comes off the wake's cores and the lens keeps a few drops for a second or two afterwards. All
+  of it follows one number, `PW.clouds.inside`.
 - **The towns** ([src/world/town.js](src/world/town.js), [tools/town](tools/town)). Every building
   is a short Python script that models it in Blender with a small kit of parts (walls with real
   openings, stepped-course roofs, galleries, chimneys, signs): see
@@ -233,3 +260,9 @@ notes. The towns, the deliveries, the hidden places and the shore life were adde
 with the buildings modelled by a handful of helper agents working two at a time. The code, the
 shaders, the terrain bake and the asset pipeline were written by the model; the art was generated
 with the services credited above, apart from the buildings, which are modelled in code.
+
+## 内部静态站部署
+
+快手内网的 [Petalwake 站点](https://petalwake.frontend-cloud.corp.kuaishou.com/) 使用 frontend-cloud 托管。地形、城镇和角色等七个大文件存放在 Appwrite 项目 `petalwakeassets` 的 `gameassets` 存储桶。游戏通过站点同源的 `/v1/storage/` 地址加载它们。
+
+运行 `python3 tools/package_frontend_cloud.py <新的产物目录>` 生成 `dist/`、`uploads/` 和 `manifest.json`。清单的 `id` 根据原文件内容生成。用 `appwrite-cf storage create-file --bucket-id gameassets --file-id <id> --file <上传文件>` 上传新增内容后，运行 `npx -y --registry https://npm.corp.kuaishou.com @codeflicker/frontend-cloud-cli@latest deploy --dir <产物目录>/dist` 发布站点。发布记录见 [CHANGELOG.md](CHANGELOG.md)。

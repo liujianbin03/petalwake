@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { U } from '../core/ctx.js';
+import { assetUrl } from '../core/asset-url.js';
 
 const SCALE = 1.28;
 const SHADOW_SIZE = 1024;
@@ -16,7 +17,7 @@ const STAND_HEIGHT = 2.05; // boots to hat tip, if the standing model does not s
 export class Rider {
   static async load(renderer, base = './assets/models') {
     const [gltf, info] = await Promise.all([
-      new GLTFLoader().loadAsync(`${base}/rider.glb`),
+      new GLTFLoader().loadAsync(assetUrl(`${base}/rider.glb`)),
       fetch(`${base}/rider.json`).then((r) => r.json()),
     ]);
     return new Rider(renderer, gltf.scene, info);
@@ -156,7 +157,7 @@ export class Rider {
    */
   async loadStand(base = './assets/models', name = 'rider_stand') {
     const [gltf, info] = await Promise.all([
-      new GLTFLoader().loadAsync(`${base}/${name}.glb`),
+      new GLTFLoader().loadAsync(assetUrl(`${base}/${name}.glb`)),
       fetch(`${base}/${name}.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
     ]);
     return this.setStand(gltf.scene, info);
@@ -203,7 +204,7 @@ export class Rider {
   }
 
   /** @param flight Flight state. */
-  update(dt, time, flight, terrain) {
+  update(dt, time, flight, terrain, inside = 0) {
     const g = this.group;
     g.position.copy(flight.pos);
     g.rotation.order = 'YXZ';
@@ -263,13 +264,15 @@ export class Rider {
     this.sunVis += ((hit < 0 ? 1 : 0.06) - this.sunVis) * Math.min(1, dt * 6);
     const sc = U.uSunColor.value;
     this.sun.color.setRGB(sc.x, sc.y, sc.z);
-    this.sun.intensity = Math.PI * this.sunVis;
+    // in cloud the sun is behind the mist: the direct light drops to a quarter and a cooler, stronger
+    // sky light takes over
+    this.sun.intensity = Math.PI * this.sunVis * (1 - 0.75 * inside);
     this.sun.position.copy(flight.pos).addScaledVector(s, 7);
     this.sun.target.position.copy(flight.pos);
     const sky = U.uAmbSky.value, gr = U.uAmbGround.value;
-    this.fill.color.setRGB(sky.x, sky.y, sky.z);
+    this.fill.color.setRGB(sky.x + (0.80 - sky.x) * 0.5 * inside, sky.y + (0.86 - sky.y) * 0.5 * inside, sky.z + (0.95 - sky.z) * 0.5 * inside);
     this.fill.groundColor.setRGB(gr.x * 1.6, gr.y * 1.6, gr.z * 1.6);
-    this.fill.intensity = Math.PI * 0.55;
+    this.fill.intensity = Math.PI * (0.55 + 0.35 * inside);
   }
 
   /** Render the rider's depth from the sun and publish the matrix the world shaders use. */

@@ -6,6 +6,8 @@ import { Terrain, makeNoiseTexture } from './world/terrain.js';
 import { Sky } from './world/sky.js';
 import { Water } from './world/water.js';
 import { CloudBaker } from './world/clouds.js';
+import { makeCloudField } from './world/cloudfield.js';
+import { CloudVolume } from './world/cloudvolume.js';
 import { Meadow } from './world/meadow.js';
 import { Input } from './player/input.js';
 import { Flight, SPEEDS } from './player/flight.js';
@@ -13,6 +15,7 @@ import { Rider } from './player/rider.js';
 import { ChaseCamera } from './player/camera.js';
 import { Wake } from './fx/wake.js';
 import { VortexWake } from './fx/vortex.js';
+import { CloudFX } from './fx/cloudfx.js';
 import { Strip } from './fx/strip.js';
 import { WindFX } from './fx/windfx.js';
 import { Seeds } from './world/seeds.js';
@@ -102,6 +105,21 @@ async function boot() {
   const terrain = (game.terrain = await Terrain.load(renderer));
   terrain.mainView.mesh.renderOrder = 500;
   world.add(terrain.mainView.mesh);
+  // The weather for the local clouds and their shadows: where the clouds stand and how high each one
+  // is. It needs the land (clouds keep clear of the towns and the high ground) and has to exist
+  // before the first frame draws a shadow.
+  const cloudfield = (game.cloudfield = makeCloudField({ terrain, sun: U.uSunDir.value.toArray() }));
+  U.uCloudMap.value = cloudfield.map;
+  U.uCloudNoise3.value = cloudfield.noise3;
+  U.uCloudShade.value.set(0.42, cloudfield.bound.x, cloudfield.bound.z, cloudfield.bound.r);   // 0.42: how much of the sun thick cloud takes off the ground under it
+  cloudfield.drift = () => cloudfield.driftAt(game.time);                 // debug hooks: PW.cloudfield.*
+  cloudfield.debugShadow = (x, z) => cloudfield.shadowAt(x, z);
+  // The local clouds, drawn as volumes over the world: ?clouds=off|low|high, low by default with ?q=low
+  const cloudQ = params.get('clouds') || (params.get('q') === 'low' ? 'low' : 'high');
+  const clouds = (game.clouds = new CloudVolume(renderer, cloudfield, { quality: cloudQ, debug: params.has('debug') }));
+  clouds.autoTier = cloudQ;                                      // what the URL asked for: autoScale() steps away from it and back
+  clouds.game = game;                                                     // debug hooks: PW.clouds.enter() flies the broom
+  pipeline.clouds = clouds;
   await tick();
 
   setLoad(0.4, t('sowing the meadows…'));
@@ -110,13 +128,15 @@ async function boot() {
 
   const sky = (game.sky = new Sky());
   world.add(sky.mesh);
-  const clouds = (game.clouds = new CloudBaker(renderer));
-  clouds.begin();
-  while (!clouds.done) {
-    setLoad(0.45 + 0.4 * clouds.step(2), t('painting the sky…'));
+  // the far deck and the cirrus, painted once into sky textures
+  const skyBake = (game.skyBake = new CloudBaker(renderer));
+  skyBake.begin();
+  while (!skyBake.done) {
+    setLoad(0.45 + 0.4 * skyBake.step(2), t('painting the sky…'));
     await tick();
   }
-  sky.cloudTex.value = clouds.texture;
+  sky.cloudTex.value = skyBake.texture;
+  sky.cirrusTex.value = skyBake.cirrusTexture;
   sky.cloudOn.value = 1;
 
   const water = (game.water = new Water(sky));
@@ -148,6 +168,7 @@ async function boot() {
   game.strip = new Strip(renderer, vortex);
   const fx = (game.fx = new WindFX(terrain, noise, pipeline.uDepth));
   fx.vortex = vortex;
+  game.cloudfx = new CloudFX(clouds, vortex, fx.sprites);               // mist off the wake, in cloud
   fx.strip = game.strip;
   pipeline.overlay.add(fx.group);
   // the shore: tide lines, what clings to the rocks, and the crabs. Decoration only, so it is loaded
@@ -203,14 +224,24 @@ let last = 0;
 // Adaptive resolution: if the machine cannot hold the frame rate, render fewer pixels rather than
 // drop frames; climb back when there is headroom. Steps are coarse and rare (each one reallocates).
 const SCALES = [1, 0.85, 0.72, 0.6, 0.5];
-const auto = { i: 0, acc: 0, n: 0, hold: 3, good: 0, on: !params.has('noscale') && !params.has('debug') };
+const auto = { i: 0, acc: 0, n: 0, hold: 3, good: 0, slow: 0, fast: 0, on: !params.has('noscale') && !params.has('debug') };
 function autoScale(rawDt) {
   if (!auto.on || rawDt > 0.25) return;          // ignore hitches (tab switches, loading)
   auto.acc += rawDt; auto.n++;
   if (auto.acc < 1.5) return;
   const avg = auto.acc / auto.n;
   auto.acc = 0; auto.n = 0;
+  // how long it has been struggling / how long it has had room, for the cloud tier
+  if (avg > 1 / 48) { auto.slow += 1.5; auto.fast = 0; } else if (avg < 1 / 57) { auto.fast += 1.5; auto.slow = 0; } else { auto.slow = 0; auto.fast = 0; }
   if (auto.hold > 0) { auto.hold--; return; }
+  // the clouds come down before the resolution does, and go back up only once it is full again
+  const clouds = game.clouds, tier = clouds.autoTier;
+  if (avg > 1 / 48 && clouds.on && tier === 'high' && clouds.quality === 'high') {
+    // three seconds of it, then the clouds come down; the resolution waits until they have
+    if (auto.slow >= 3) { clouds.setQuality('low'); auto.slow = 0; auto.hold = 2; }
+    return;
+  }
+  if (clouds.quality !== tier && auto.i === 0 && auto.fast >= 10) { clouds.setQuality(tier); auto.fast = 0; auto.hold = 2; return; }
   let next = auto.i;
   if (avg > 1 / 48 && auto.i < SCALES.length - 1) next++;
   else if (avg < 1 / 58 && auto.i > 0 && auto.good++ > 4) next--;
@@ -222,6 +253,7 @@ function autoScale(rawDt) {
   }
 }
 game.auto = auto;
+game.autoScale = autoScale;      // debug hook: feed it frame times by hand
 function frame(now) {
   requestAnimationFrame(frame);
   if (game.capturing) return;
@@ -266,10 +298,14 @@ const _bl = new THREE.Vector3(), _br = new THREE.Vector3();
 const _sp = [0, 0, 0, 0];
 function advance(dt, ctl) {
   const t = game.time;
+  game.sky.update(t);
+  game.cloudfield.update(t);                 // the weather slides downwind
   const { flight, rider, chase, terrain, wake, fx, vortex } = game;
   game.gameplay.update(dt, ctl);             // may take the broom over (flight.auto) to land it
+  // last step's cloud, for this step's unsteadiness (the cloud is sampled once the camera is placed)
+  flight.cloudInside = chase.cloudInside = game.clouds.inside;
   flight.update(dt, ctl, t);
-  rider.update(dt, t, flight, terrain);
+  rider.update(dt, t, flight, terrain, game.clouds.inside);
   if (flight.touchdown > 0) fx.slam(flight, flight.touchdown, rider.sunVis);
   // the wake: step the vortex simulation, then let it blow over the ground field
   vortex.update(dt, flight, t, fx.env.wind);
@@ -289,6 +325,14 @@ function advance(dt, ctl) {
     camera.lookAt(flight.pos.x + (f.x / hl) * (r[3] || 0), flight.pos.y + (r[4] || 0), flight.pos.z + (f.z / hl) * (r[3] || 0));
     game.fov = r[5] || 60;
   }
+  // with the camera where it will be for this frame: is it in cloud?
+  game.clouds.update(dt, t, flight, camera, vortex);
+  // ...and everything that follows the cloud: the lens, the petals and spray, the mist off the wake
+  const ci = game.clouds.inside;
+  U.uCloudInside.value = ci;
+  pipeline.finalMat.uniforms.uCloudInside.value = ci;
+  pipeline.finalMat.uniforms.uCloudLens.value = game.clouds.quality === 'low' ? 0 : game.clouds.lens;   // the low tier keeps only the lift
+  game.cloudfx.update(dt, t, flight);
   fx.update(dt, t, flight, camera, rider.sunVis, pipeline.size, pipeline.reversed);
   // trails off the two edges of the bristle head
   rider.group.updateMatrixWorld(true);
@@ -333,7 +377,7 @@ function step(dt) {
   advance(dt, game.override || (game.state === 'play' ? input : autopilot()));
   applyFov();
   const f = game.flight;
-  game.sound.update(dt, { speed: f.speed, boosting: f.boosting, contact: game.fx.contact, surface: game.fx.surface, roll: f.roll, shore: Math.max(shoreNear(dt), (game.river.near || 0) * 1.6), agl: f.agl * (game.river.near > 0.2 ? 0.2 : 1) });
+  game.sound.update(dt, { speed: f.speed, boosting: f.boosting, contact: game.fx.contact, surface: game.fx.surface, roll: f.roll, shore: Math.max(shoreNear(dt), (game.river.near || 0) * 1.6), agl: f.agl * (game.river.near > 0.2 ? 0.2 : 1), cloud: game.clouds.inside });
   hud(dt);
 }
 
@@ -350,7 +394,7 @@ function render(dt) {
   game.water.update(camera);
   renderer.info.reset();
   pipeline.render(world, camera, dt);
-  game.stats = { calls: renderer.info.render.calls, tris: renderer.info.render.triangles, nodes: game.terrain.mainView.count, ...game.meadow.stats, flakes: game.fx.flakes.count, sprites: game.fx.sprites.count };
+  game.stats = { calls: renderer.info.render.calls, tris: renderer.info.render.triangles, nodes: game.terrain.mainView.count, ...game.meadow.stats, flakes: game.fx.flakes.count, sprites: game.fx.sprites.count, cloudPuffs: game.cloudfx.count };
 }
 game.step = step;
 game.renderOnce = (dt = 1 / 60) => render(dt);

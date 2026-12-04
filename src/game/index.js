@@ -8,6 +8,7 @@
 // main.js makes one of these and calls update() once a step, before the flight model moves.
 // Debug hooks (on the game object, window.PW): land(padId?), takeoff(), kickflip(), padsNear().
 import { buildPadTest } from './padtest.js';
+import { assetUrl } from '../core/asset-url.js';
 import { Beacons } from './beacons.js';
 import { Landing, LAND } from './landing.js';
 import { Courier } from './courier.js';
@@ -68,7 +69,8 @@ export class Gameplay {
     try {
       // asking for a file that is not there writes an error to the console: where the server
       // lists its folders (the dev server does), look before asking
-      if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {
+      const path = `${base}/${name}.glb`;
+      if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) && assetUrl(path) === path) {
         const list = await fetch(`${base}/`).then((r) => (r.ok ? r.text() : '')).catch(() => '');
         if (list && !list.includes(`${name}.glb`)) return;
       }

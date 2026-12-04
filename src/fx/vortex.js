@@ -149,6 +149,29 @@ export class VortexWake {
 
   reset() { this.count = 0; this.ribbon.setDrawRange(0, 0); }
 
+  /**
+   * The last `count` stations by rank (0 at the broom), for the clouds to carve a tunnel along
+   * (world/cloudvolume.js). Read-only: outA gets x, y, z, radius; outB gets strength, age / LIFE,
+   * the imbalance between the cores, 0. Slots past the end of the trail get strength 0. The radius
+   * grows with the swirl and with how far the wake has opened (2.5..9 m).
+   * @returns how many stations were written, 0 when there is no trail
+   */
+  trailSnapshot(count, outA, outB) {
+    const n = Math.min(count, this.count);
+    for (let r = 0; r < count; r++) {
+      const a = r * 4, b = r * 4;
+      if (r >= n || r === 0) { outB[b] = 0; continue; }            // the station in hand is still under the broom
+      const i = (this.head - r + N) % N, k = this.k[i];
+      outA[a] = this.ox[i]; outA[a + 1] = this.oy[i]; outA[a + 2] = this.oz[i];
+      outA[a + 3] = Math.min(9, Math.max(2.5, 2.2 + k * 0.1 + this.r0[i] * 0.8));
+      outB[b] = Math.min(1, this.kb[i] / 30) * Math.max(0, 1 - this.age[i] / LIFE);
+      outB[b + 1] = this.age[i] / LIFE;
+      outB[b + 2] = this.asym[i];
+      outB[b + 3] = 0;
+    }
+    return n > 1 ? n : 0;
+  }
+
   _ground(x, z) {
     const h = this.terrain.heightAt(x, z);
     if (this.river) { const r = this.river.levelAt(x, z); if (r > h) return r; }

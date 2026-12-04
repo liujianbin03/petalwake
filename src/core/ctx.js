@@ -25,6 +25,16 @@ export const U = {
 
   // wind + wake
   uWind: { value: new THREE.Vector4(0.361, 0.933, 1, 0) }, // dir.xz (toward the SSE), strength, -
+  uCloudFlow: { value: new THREE.Vector4(1, 0, 0, 0) }, // inverse low-cloud rotation and XZ translation
+  // the weather behind the local clouds and their shadows (world/cloudfield.js)
+  uCloudMap: { value: null },                                      // 2-layer weather map: 0 drifts, 1 anchored to the land
+  uCloudNoise3: { value: null },                                   // tileable 3D shape noise (the volume pass only)
+  uCloudXform: { value: new THREE.Vector4(0.361 / 16384, 0.933 / 16384, 0, 0.5) }, // wind dir / map size, -drift along the wind / map size, 0.5
+  uCloudShade: { value: new THREE.Vector4(0.7, 0, 0, 0) },         // how dark a cloud shadow gets; centre.xz + radius of the anchored cells
+  // 0..1: the camera is inside a local cloud (world/cloudvolume.js). Rider light, particles, sound and
+  // the lens follow it; 0 when the clouds are off
+  uCloudInside: { value: 0 },
+  uCloudVolOn: { value: 0 },            // 1 while the local clouds are drawn (the water mirrors them only then)
   uWakeTex: { value: null },
   uWake: { value: new THREE.Vector4(0, 0, 1 / 160, 0) }, // centre.xz, 1/extent, -
   uStripTex: { value: null },                            // world map: where the wake has stripped the flowers

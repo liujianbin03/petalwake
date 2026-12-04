@@ -58,6 +58,10 @@ export class Sound {
     this.rumF = band('lowpass', 130, 0.7);
     this.rumG = gain(0);
     noise(0.71).connect(this.rumF).connect(this.rumG).connect(out);
+    // in cloud: the same air heard through mist, a low close wash with nothing bright in it
+    this.cloudF = band('lowpass', 210, 0.9);
+    this.cloudG = gain(0);
+    noise(0.91).connect(this.cloudF).connect(this.cloudG).connect(out);
 
     // skim layer
     this.skimF = band('bandpass', 3000, 0.8);
@@ -181,7 +185,7 @@ export class Sound {
     return this.muted;
   }
 
-  /** @param s { speed, boosting, contact, surface, roll, shore (0..1 nearness to the sea), agl } */
+  /** @param s { speed, boosting, contact, surface, roll, shore (0..1 nearness to the sea), agl, cloud (0..1, in a cloud) } */
   update(dt, s) {
     const ctx = this.ctx;
     if (!ctx) return;
@@ -192,9 +196,12 @@ export class Sound {
     this.gust += (Math.sin(this.t * 0.37) * 0.5 + Math.sin(this.t * 0.83 + 1.7) * 0.3 + Math.sin(this.t * 1.9) * 0.2 - this.gust) * Math.min(1, dt * 2);
     const g = 1 + this.gust * 0.28;
     this.windF.frequency.setTargetAtTime(380 + 240 * v, t, 0.6);
-    this.windG.gain.setTargetAtTime((0.05 + 0.5 * Math.pow(v, 1.4)) * g, t, k);
-    this.hissG.gain.setTargetAtTime(0.20 * Math.pow(v, 1.9) * g + 0.05 * s.boosting, t, k);
-    this.rumG.gain.setTargetAtTime(0.12 * s.boosting + 0.04 * Math.pow(v, 2), t, k);
+    const cloud = Math.min(Math.max(s.cloud || 0, 0), 1), muffle = 1 - 0.45 * cloud;
+    this.windG.gain.setTargetAtTime((0.05 + 0.5 * Math.pow(v, 1.4)) * g * muffle, t, k);
+    this.hissG.gain.setTargetAtTime((0.20 * Math.pow(v, 1.9) * g + 0.05 * s.boosting) * muffle, t, k);
+    this.rumG.gain.setTargetAtTime(0.12 * s.boosting + 0.04 * Math.pow(v, 2) + 0.03 * cloud, t, k);
+    // the wash comes up and drops away over half a second: no edge to it
+    this.cloudG.gain.setTargetAtTime((0.05 + 0.07 * cloud) * cloud, t, 0.5);
     if (this.pan.pan) this.pan.pan.setTargetAtTime(Math.max(-0.25, Math.min(0.25, s.roll * 0.28)), t, 0.4);
 
     // what we are skimming
@@ -210,6 +217,6 @@ export class Sound {
 
     // the sea breathes
     const swell = 0.6 + 0.4 * Math.sin(this.t * 0.55);
-    this.surfG.gain.setTargetAtTime(0.22 * s.shore * swell * Math.max(0, 1 - s.agl / 260), t, 0.4);
+    this.surfG.gain.setTargetAtTime(0.22 * s.shore * swell * Math.max(0, 1 - s.agl / 260) * (1 - 0.6 * cloud), t, 0.4);
   }
 }

@@ -2,7 +2,7 @@
 // sky + planar reflections, foam and the rider's wake.
 import * as THREE from 'three';
 import { U, World, shared } from '../core/ctx.js';
-import { NOISE, NOISE_TEX, ATMOSPHERE, CLOUD_SHADOW, TERRAIN_LOOKUP, SHADOW } from '../shaders/common.js';
+import { NOISE, NOISE_TEX, ATMOSPHERE, CLOUD_SHADOW, CLOUD_REFLECT, TERRAIN_LOOKUP, SHADOW } from '../shaders/common.js';
 import { SKY_UNIFORMS, CLOUD_LOOKUP } from './sky.js';
 
 const NW = 8;
@@ -138,8 +138,7 @@ export class Water {
         uSea: SEA_STATE,
         uCenter: { value: new THREE.Vector2() },
         uRipple: { value: makeWaveNormalTexture() },
-        uCloudTex: sky.cloudTex,
-        uCloudOn: sky.cloudOn,
+        ...sky.cloudUniforms,
         uReflTex: this.reflTex,
         uReflMat: this.reflMat,
         uReflOn: this.reflOn,
@@ -255,6 +254,7 @@ ${NOISE}
 ${NOISE_TEX}
 ${ATMOSPHERE}
 ${CLOUD_SHADOW}
+${CLOUD_REFLECT}
 ${CLOUD_LOOKUP}
 ${TERRAIN_LOOKUP}
 ${WAVE_GLSL}
@@ -335,8 +335,11 @@ void main(){
   R.y = abs(R.y) + 0.015;
   R = normalize(R);
   vec3 sky = skyBase(R);
-  vec4 cl = sampleClouds(R);
+  vec4 cl = sampleClouds(P, R);
   sky = sky * (1.0 - cl.a) + cl.rgb;
+  // ...and the local clouds over it, a little lighter than they are
+  vec4 lc = sampleLocalClouds(P, R) * 0.8;
+  sky = sky * (1.0 - lc.a) + lc.rgb;
   vec3 refl = sky;
   if (uReflOn > 0.5){
     vec4 rc = uReflMat * vec4(P.x, 0.0, P.z, 1.0);

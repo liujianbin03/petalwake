@@ -1,16 +1,19 @@
-// Volumetric cumulus + cirrus, ray-marched once into a lat-long texture (premultiplied RGB + opacity).
+// Volumetric cumulus is ray-marched once into a lat-long texture (premultiplied RGB + opacity).
+// A separate, periodic world-XZ cirrus map stores the opacity of the high ice layer.
 // The bake is sliced into strips over several frames so loading never stalls, and accumulated over
 // a few jittered passes to hide the march's banding.
 import * as THREE from 'three';
-import { U, shared } from '../core/ctx.js';
+import { shared } from '../core/ctx.js';
 import { ATMOSPHERE } from '../shaders/common.js';
-import { SKY_UNIFORMS } from './sky.js';
+import { CIRRUS_TILE_METERS, SKY_UNIFORMS } from './sky.js';
 
-const tri = (() => {
+// One full-screen triangle serves the accumulation, copy and cirrus passes.
+function makeTriangle() {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
   return g;
-})();
+}
+const BAKE_VERTEX = /* glsl */`varying vec2 vUv; void main(){ vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 
 export class CloudBaker {
   constructor(renderer, W = 4096, H = 1024) {
@@ -24,15 +27,22 @@ export class CloudBaker {
     this.final.texture.wrapS = THREE.RepeatWrapping;
     this.final.texture.wrapT = THREE.ClampToEdgeWrapping;
     this.final.texture.anisotropy = 8;
+    this.cirrus = new THREE.WebGLRenderTarget(1024, 1024, {
+      format: THREE.RedFormat, type: THREE.UnsignedByteType, depthBuffer: false,
+      wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping,
+      magFilter: THREE.LinearFilter, minFilter: THREE.LinearMipmapLinearFilter, generateMipmaps: true,
+    });
+    this.cirrus.texture.anisotropy = 8;
+    const seed = { value: new THREE.Vector3(13.7, 4.1, 91.3) };
     this.mat = new THREE.ShaderMaterial({
       uniforms: {
         ...shared(...SKY_UNIFORMS),
         uJitter: { value: 0 },
         uWeight: { value: 1 },
-        uSeed: { value: new THREE.Vector3(13.7, 4.1, 91.3) },
+        uSeed: seed,
         uCoverage: { value: 0.44 },
       },
-      vertexShader: /* glsl */`varying vec2 vUv; void main(){ vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+      vertexShader: BAKE_VERTEX,
       fragmentShader: CLOUD_FRAG,
       depthTest: false, depthWrite: false,
       blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
@@ -40,11 +50,15 @@ export class CloudBaker {
     });
     this.copy = new THREE.ShaderMaterial({
       uniforms: { tColor: { value: this.acc.texture } },
-      vertexShader: /* glsl */`varying vec2 vUv; void main(){ vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+      vertexShader: BAKE_VERTEX,
       fragmentShader: /* glsl */`varying vec2 vUv; uniform sampler2D tColor; void main(){ gl_FragColor = texture(tColor, vUv); }`,
       depthTest: false, depthWrite: false,
     });
-    this.quad = new THREE.Mesh(tri, this.mat);
+    this.cirrusMat = new THREE.ShaderMaterial({
+      uniforms: { uSeed: seed }, vertexShader: BAKE_VERTEX, fragmentShader: CIRRUS_FRAG,
+      depthTest: false, depthWrite: false,
+    });
+    this.quad = new THREE.Mesh(makeTriangle(), this.mat);
     this.quad.frustumCulled = false;
     this.scene = new THREE.Scene();
     this.scene.add(this.quad);
@@ -55,6 +69,7 @@ export class CloudBaker {
   }
 
   get texture() { return this.final.texture; }
+  get cirrusTexture() { return this.cirrus.texture; }
 
   begin() {
     const r = this.renderer;
@@ -90,17 +105,76 @@ export class CloudBaker {
       r.autoClear = true;
       r.setRenderTarget(this.final);
       r.render(this.scene, this.cam);
+      this.quad.material = this.cirrusMat;
+      r.setRenderTarget(this.cirrus);
+      r.render(this.scene, this.cam);
       this.done = true;
-      this.acc.dispose();          // the accumulation buffer has done its job
+      this.disposeBakeResources();
     }
     r.setRenderTarget(null);
     r.autoClear = prevAuto;
     return this.cursor / this.total;
   }
 
+  disposeBakeResources() {
+    this.acc.dispose();
+    this.mat.dispose();
+    this.copy.dispose();
+    this.cirrusMat.dispose();
+    this.quad.geometry.dispose();
+  }
+
+  dispose() {
+    if (!this.done) this.disposeBakeResources();
+    this.final.dispose();
+    this.cirrus.dispose();
+  }
+
   /** Bake everything now (blocking). */
   bakeAll() { this.begin(); while (!this.done) this.step(4); }
 }
+
+const CLOUD_NOISE_2D = /* glsl */`
+float h12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float vn2(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h12(i), h12(i + vec2(1, 0)), u.x), mix(h12(i + vec2(0, 1)), h12(i + vec2(1, 1)), u.x), u.y); }
+float fbm2d(vec2 p){ float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++){ s += a * vn2(p); p = mat2(0.8, -0.6, 0.6, 0.8) * p * 2.03; a *= 0.5; } return s / 0.9375; }
+`;
+
+const CIRRUS_FRAG = /* glsl */`
+precision highp float;
+varying vec2 vUv;
+uniform vec3 uSeed;
+${CLOUD_NOISE_2D}
+
+// Same 9500 m ice field as the original sky bake, independent of ray length and light.
+float iceOpacity(vec2 xz){
+  vec2 q = xz / 9000.0 + uSeed.zx;
+  q = mat2(0.82, 0.57, -0.57, 0.82) * q;
+  q += 0.5 * vec2(vn2(q * 0.7 + 2.0), vn2(q * 0.7 - 5.0));
+  float streak = fbm2d(vec2(q.x * 0.55, q.y * 3.2));
+  float sheet = fbm2d(q * 0.33 + 9.0);
+  return 0.55 * smoothstep(0.50, 0.85, streak) * smoothstep(0.42, 0.70, sheet);
+}
+
+void main(){
+  const float tile = ${CIRRUS_TILE_METERS.toFixed(1)};
+  vec2 uv = fract(vUv + 0.5) - 0.5;
+  vec2 xz = uv * tile;
+  // Blend neighbouring copies only near an edge. Each side reaches the same 50/50
+  // mix with zero weight slope at the seam; applying it on both axes also joins corners.
+  vec2 w = 0.5 * smoothstep(vec2(0.38), vec2(0.5), abs(uv));
+  vec2 other = xz - sign(uv) * tile;
+  float c = iceOpacity(xz);
+  if (w.x > 0.0) c = mix(c, iceOpacity(vec2(other.x, xz.y)), w.x);
+  if (w.y > 0.0){
+    float row = iceOpacity(vec2(xz.x, other.y));
+    if (w.x > 0.0) row = mix(row, iceOpacity(other), w.x);
+    c = mix(c, row, w.y);
+  }
+  gl_FragColor = vec4(c, 0.0, 0.0, 1.0);
+}
+`;
 
 const CLOUD_FRAG = /* glsl */`
 precision highp float;
@@ -117,13 +191,10 @@ const float SIGMA = 0.045;
 
 float h13(vec3 p){ p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 vec3 h33(vec3 p){ p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.xxy + p.yxx) * p.zyx); }
-float h12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
-float vn2(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(h12(i), h12(i + vec2(1, 0)), u.x), mix(h12(i + vec2(0, 1)), h12(i + vec2(1, 1)), u.x), u.y); }
+${CLOUD_NOISE_2D}
 float vn3(vec3 p){ vec3 i = floor(p), f = fract(p); vec3 u = f * f * (3.0 - 2.0 * f);
   return mix(mix(mix(h13(i), h13(i + vec3(1,0,0)), u.x), mix(h13(i + vec3(0,1,0)), h13(i + vec3(1,1,0)), u.x), u.y),
              mix(mix(h13(i + vec3(0,0,1)), h13(i + vec3(1,0,1)), u.x), mix(h13(i + vec3(0,1,1)), h13(i + vec3(1,1,1)), u.x), u.y), u.z); }
-float fbm2d(vec2 p){ float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++){ s += a * vn2(p); p = mat2(0.8, -0.6, 0.6, 0.8) * p * 2.03; a *= 0.5; } return s / 0.9375; }
 // inverted cellular noise: round billows
 float worley(vec3 p){
   vec3 i = floor(p), f = fract(p);
@@ -238,24 +309,7 @@ void main(){
     }
   }
 
-  // ---- cirrus: thin wind-combed ice high above
-  float tc = shell(ro - C, rd, RP + 9500.0).y;
-  if (tc > 0.0 && T > 0.02){
-    vec3 p = ro + rd * tc;
-    vec2 q = p.xz / 9000.0 + uSeed.zx;
-    q = mat2(0.82, 0.57, -0.57, 0.82) * q;
-    q += 0.5 * vec2(vn2(q * 0.7 + 2.0), vn2(q * 0.7 - 5.0));
-    float streak = fbm2d(vec2(q.x * 0.55, q.y * 3.2));
-    float sheet = fbm2d(q * 0.33 + 9.0);
-    float c = smoothstep(0.50, 0.85, streak) * smoothstep(0.42, 0.70, sheet);
-    c *= 0.55 * exp(-tc * 1.3e-5);
-    vec3 S = uSunColor * (0.22 + hg(mu, 0.7) * 1.6) + vec3(0.5, 0.62, 0.85) * 0.5;
-    col += T * S * c;
-    T *= 1.0 - c;
-  }
-
-  // fade the deck out right at the horizon line so it meets the haze cleanly
-  float hz = smoothstep(0.0, 0.035, rd.y);
-  gl_FragColor = vec4(col * hz, (1.0 - T) * hz) * uWeight;
+  // Horizon haze is applied after advection, in the actual viewing direction.
+  gl_FragColor = vec4(col, 1.0 - T) * uWeight;
 }
 `;

@@ -52,6 +52,7 @@ export class Flight {
     this.touchdown = 0;  // set for one step when a dive lands: how hard (m/s)
     this.solid = null;   // { heightAt(x, z) }: tops of buildings (world metres), -1e9 where there are none
     this.auto = null;    // { step(dt, time, flight), quiet? }: something else is flying the broom
+    this.cloudInside = 0; // 0..1, set each step (main.js): the cloud the broom is flying through
     this._sink = 0;
     this._air = false;
     this._n = new THREE.Vector3();
@@ -310,6 +311,10 @@ export class Flight {
     const flaring = pull > 0.01 && pull > wantRate;
     if (flaring) wantRate = pull;
     this.pitchRate = damp(this.pitchRate, wantRate, flaring || this.flare > 0.1 ? 13 : 6.5, dt);
+    // in cloud the air is unsteady: a slow heave and a wander of the nose. Never close to the ground
+    // (the clouds stand well above it), and not while landing, which returns at the top of update()
+    const ci = this.cloudInside * clamp((this.agl - 25) / 15, 0, 1), turb = 0.4 + 0.6 * this.boosting;
+    if (ci > 0) this.pitchRate += Math.sin(time * 3.7) * Math.sin(time * 0.9) * 0.025 * ci * turb;
     this.flare = damp(this.flare, flaring ? 1 : 0, 8, dt);
     this.pitch += this.pitchRate * dt;
     // hands off the stick: high up the broom levels out; low down it holds its height above
@@ -351,6 +356,7 @@ export class Flight {
     this._prevVel.copy(this.vel);
     this.vel.copy(this.fwd).multiplyScalar(this.speed);
     this.pos.addScaledVector(this.vel, dt);
+    if (ci > 0) this.pos.y += Math.sin(time * 2.9) * Math.sin(time * 1.3 + 1.0) * 0.9 * ci * turb * dt;
 
     // ---- ground cushion: skim effortlessly, never crash
     const hs = Math.hypot(this.fwd.x, this.fwd.z) * this.speed;       // horizontal speed
