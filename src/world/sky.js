@@ -19,6 +19,8 @@ export const CLOUD_LOOKUP = /* glsl */`
 uniform sampler2D uCloudTex;
 uniform sampler2D uCirrusTex;
 uniform float uCloudOn;
+uniform float uCloudDeck;      // the baked cumulus panorama, independently of the local volumes
+uniform float uCloudCirrus;    // the baked high ice sheet
 uniform vec4 uCloudWeather; // cirrus offset in tiles, cumulus billow amplitudes
 
 // Positive intersection with the curved deck. The factored form stays accurate near zenith.
@@ -59,11 +61,11 @@ vec4 sampleClouds(vec3 origin, vec3 d){
   // the deck steps back: fainter, greyer and a touch bluer, most of all near the horizon
   float keep = mix(DECK_LOW, DECK_KEEP, smoothstep(DECK_ELEV * 0.4, DECK_ELEV * 1.6, d.y));
   low.rgb = mix(vec3(dot(low.rgb, vec3(0.2126, 0.7152, 0.0722))), low.rgb, 0.7) * vec3(0.93, 0.98, 1.08);
-  low *= keep;
+  low *= keep * uCloudDeck;
 
   float highDist = cloudDistance(origin, d, 9500.0);
   vec2 iceUV = (origin.xz + d.xz * highDist) / ${CIRRUS_TILE_METERS.toFixed(1)} - uCloudWeather.xy;
-  float ice = texture(uCirrusTex, iceUV).r * exp(-highDist * 1.3e-5);
+  float ice = texture(uCirrusTex, iceUV).r * exp(-highDist * 1.3e-5) * uCloudCirrus;
   float mu = clamp(dot(d, uSunDir), -1.0, 1.0);
   float phase = 0.51 / (12.566 * pow(1.49 - 1.4 * mu, 1.5));
   vec3 iceLight = uSunColor * (0.22 + phase * 1.6) + vec3(0.25, 0.31, 0.425);
@@ -76,9 +78,12 @@ export class Sky {
     this.cloudTex = { value: null };
     this.cirrusTex = { value: null };
     this.cloudOn = { value: 0 };
+    this.deck = { value: 1 };
+    this.cirrus = { value: 1 };
     this.cloudUniforms = {
       uCloudTex: this.cloudTex, uCirrusTex: this.cirrusTex,
-      uCloudOn: this.cloudOn, uCloudWeather: { value: new THREE.Vector4() },
+      uCloudOn: this.cloudOn, uCloudDeck: this.deck, uCloudCirrus: this.cirrus,
+      uCloudWeather: { value: new THREE.Vector4() },
     };
     this.material = new THREE.ShaderMaterial({
       uniforms: {

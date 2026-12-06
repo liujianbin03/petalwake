@@ -86,13 +86,21 @@ over HTTP; opening `index.html` from disk will not load the modules).
 
 Options in the URL: `?q=low|medium|high` sets the meadow density, `?dpr=1.5` sets the pixel ratio,
 `?noscale` turns off the automatic resolution scaling, `?play` skips the title screen.
-`?clouds=off|low|high` sets the local clouds: `high` (the default) is 0.5× resolution with 40
-steps, `low` is 0.34× with 24 steps and a wake that only carves, and `off` leaves the baked sky and
-the weather-map cloud shadows. `?q=low` makes `low` the default. When the automatic scaling is on and
-the frame stays over 1/48 s for three seconds, the clouds step down to `low` before the resolution
-does, and go back up once the resolution has been full for ten seconds under 1/57 s.
+The default clouds are Takram's island-wide volumes, using the `petalwake` preset at 0.60×
+resolution with temporal upscaling. `?clouds=low` draws them at 0.34× with fewer samples and
+`?clouds=takram` is an alias for the default mode. `?q=low` selects the lower tier unless
+`?clouds=high` is explicit. Automatic scaling can lower the cloud tier before lowering the rest of
+the scene's resolution. `?clouds=off` leaves the baked sky and the original ground shading;
+`?clouds=legacy` switches to the previous local volumes, including the broom's wake and the cloud
+interior effects. `?cloudpreset=official` uses Takram's Basic-story parameters at full resolution;
+`?cloudpreset=previous` restores the first island-wide integration for comparison.
 
-With `?debug` in the URL, `window.PW` exposes the cloud model for the console:
+`?cloudlab` opens the visual review bench. It provides all three presets, independent switches for
+the Takram layers and the baked cumulus/cirrus, weather/shape/light controls, quality and neutral-
+grade toggles, fixed cameras, JSON export and screenshots into `.shots/`. Only one cumulus system
+is shown by default; the baked decks can be added back independently for comparison.
+
+With `?debug` in the URL, `PW.takram` exposes the active Takram renderer. In legacy mode,
 `PW.cloudfield.cells()` lists the cloud cells, `PW.cloudfield.sample(x, z)` and
 `PW.cloudfield.debugShadow(x, z)` give the weather and the shade at a point, `PW.clouds.enter(i, m)`
 puts the broom `m` metres upwind of cell `i`, `PW.clouds.lookBack(s)` looks back down the tunnel it
@@ -140,7 +148,15 @@ shaders for nearly all of it.
   [src/world/river.js](src/world/river.js), [src/world/clouds.js](src/world/clouds.js)). Gerstner
   swell with shore surf and reflections. Ray-marched cumulus and high cirrus are baked at load
   and drift at different speeds over the island. The sea and river reflect both moving layers.
-- **Local clouds** ([src/world/cloudfield.js](src/world/cloudfield.js),
+- **Island-wide clouds** ([src/world/takram-clouds.js](src/world/takram-clouds.js)). Takram's original
+  RGB weather map drives low clouds, taller cumulus and a thin upper layer. They drift with the wind
+  and are clipped against the world depth, including on reverse-depth devices. The `petalwake` preset
+  opens out the weather and balances sky light for the island's palette; `official` and `previous`
+  are comparison profiles. Baked cumulus and cirrus are isolated by default and can be enabled in
+  Cloud Lab. Legacy weather-map ground shadows are disabled in this mode rather than shadowing clouds
+  that are not there. Takram-driven ground shadows, water reflections and wake tunnels are not yet
+  implemented, and its cloud interior effects are not yet unified with the legacy gameplay weather.
+- **Legacy local clouds** ([src/world/cloudfield.js](src/world/cloudfield.js),
   [src/world/cloudvolume.js](src/world/cloudvolume.js), [src/fx/cloudfx.js](src/fx/cloudfx.js)).
   The clouds you can fly through are volumes, not backdrop. A tileable 512² weather map says where
   each cloud stands, how high its base and top are, and how much cloud lies between each patch of
@@ -249,6 +265,8 @@ Petalwake is released under the MIT License: see [LICENSE](LICENSE).
 
 - [three.js](https://threejs.org) r187, MIT. See [vendor/three/LICENSE](vendor/three/LICENSE).
   It bundles the meshoptimizer decoder (MIT, Arseny Kapoulkine).
+- [Takram Three Geospatial](https://github.com/takram-design-engineering/three-geospatial), MIT,
+  for the island-wide cloud renderer. See [asset and bundle notes](vendor/takram/README.md).
 - Fraunces and Karla, loaded from Google Fonts, SIL Open Font License.
 - Models and materials generated with [Meshy](https://www.meshy.ai) and [fal](https://fal.ai).
 

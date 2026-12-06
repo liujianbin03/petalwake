@@ -60,6 +60,7 @@ export class Pipeline {
       tDepth: depthU,
       tCloud: this.uCloud,
       uCloudOn: { value: 0 },
+      uCloudGain: { value: 1 },
       uCloudTexel: { value: new THREE.Vector2(1, 1) },
       uInvViewProj: { value: this.invViewProj },
       uPrevViewProj: { value: this.prevViewProj },
@@ -162,11 +163,15 @@ export class Pipeline {
 
     // 1.5 the local clouds, ray-marched against the world's depth into their own half-resolution target
     const clouds = this.clouds;
-    if (clouds && clouds.on && clouds.rt) {
+    if (clouds?.on) {
       clouds.render(r, camera, this.sceneRT, this.invViewProj);
-      this.uCloud.value = clouds.texture;
-      this.blurMat.uniforms.uCloudOn.value = 1;
-      this.blurMat.uniforms.uCloudTexel.value.set(1 / clouds.size.x, 1 / clouds.size.y);
+      const texture = clouds.texture;
+      this.blurMat.uniforms.uCloudOn.value = texture ? 1 : 0;
+      if (texture) {
+        this.uCloud.value = texture;
+        this.blurMat.uniforms.uCloudGain.value = clouds.gain ?? 1;
+        this.blurMat.uniforms.uCloudTexel.value.set(1 / clouds.size.x, 1 / clouds.size.y);
+      }
     } else {
       this.blurMat.uniforms.uCloudOn.value = 0;
     }
@@ -237,6 +242,7 @@ uniform sampler2D tColor;
 uniform sampler2D tDepth;
 uniform sampler2D tCloud;      // the local clouds, premultiplied, at half resolution
 uniform float uCloudOn;
+uniform float uCloudGain;
 uniform vec2 uCloudTexel;      // 1 / size of that target
 uniform mat4 uInvViewProj;
 uniform mat4 uPrevViewProj;
@@ -288,7 +294,7 @@ void main(){
   vec4 cl = uCloudOn * 0.25 * (
     texture(tCloud, vUv + uCloudTexel * vec2( 0.5,  0.5)) + texture(tCloud, vUv + uCloudTexel * vec2(-0.5,  0.5)) +
     texture(tCloud, vUv + uCloudTexel * vec2( 0.5, -0.5)) + texture(tCloud, vUv + uCloudTexel * vec2(-0.5, -0.5)));
-  gl_FragColor = vec4(cl.rgb + scene * (1.0 - cl.a), 1.0);
+  gl_FragColor = vec4(cl.rgb * uCloudGain + scene * (1.0 - cl.a), 1.0);
 }
 `;
 

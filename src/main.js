@@ -30,6 +30,11 @@ import { t, tr, applyDom } from './i18n/index.js';
 const $ = (id) => document.getElementById(id);
 const canvas = $('view');
 const params = new URLSearchParams(location.search);
+const cloudMode = params.get('clouds');
+const useTakram = cloudMode !== 'off' && cloudMode !== 'legacy';
+const useLegacyClouds = cloudMode === 'legacy';
+const cloudQuality = cloudMode === 'low' || (cloudMode !== 'high' && params.get('q') === 'low') ? 'low' : 'high';
+const cloudPreset = params.get('cloudpreset') || 'petalwake';
 applyDom();
 
 const renderer = new THREE.WebGLRenderer({
@@ -111,15 +116,23 @@ async function boot() {
   const cloudfield = (game.cloudfield = makeCloudField({ terrain, sun: U.uSunDir.value.toArray() }));
   U.uCloudMap.value = cloudfield.map;
   U.uCloudNoise3.value = cloudfield.noise3;
-  U.uCloudShade.value.set(0.42, cloudfield.bound.x, cloudfield.bound.z, cloudfield.bound.r);   // 0.42: how much of the sun thick cloud takes off the ground under it
+  U.uCloudShade.value.set(useTakram ? 0 : 0.42, cloudfield.bound.x, cloudfield.bound.z, cloudfield.bound.r);   // legacy weather shadows only belong with legacy clouds
   cloudfield.drift = () => cloudfield.driftAt(game.time);                 // debug hooks: PW.cloudfield.*
   cloudfield.debugShadow = (x, z) => cloudfield.shadowAt(x, z);
-  // The local clouds, drawn as volumes over the world: ?clouds=off|low|high, low by default with ?q=low
-  const cloudQ = params.get('clouds') || (params.get('q') === 'low' ? 'low' : 'high');
+  // The legacy volume and its gameplay effects are opt-in; Takram is the default visuals.
+  const cloudQ = cloudMode === 'legacy' ? cloudQuality : 'off';
   const clouds = (game.clouds = new CloudVolume(renderer, cloudfield, { quality: cloudQ, debug: params.has('debug') }));
   clouds.autoTier = cloudQ;                                      // what the URL asked for: autoScale() steps away from it and back
   clouds.game = game;                                                     // debug hooks: PW.clouds.enter() flies the broom
   pipeline.clouds = clouds;
+  if (useTakram) {
+    try {
+      const { TakramClouds } = await import('./world/takram-clouds.js');
+      game.takram = pipeline.clouds = await TakramClouds.load(renderer, camera, cloudQuality, cloudPreset);
+    } catch (error) {
+      console.error('Takram clouds could not load:', error);
+    }
+  }
   await tick();
 
   setLoad(0.4, t('sowing the meadows…'));
@@ -138,6 +151,9 @@ async function boot() {
   sky.cloudTex.value = skyBake.texture;
   sky.cirrusTex.value = skyBake.cirrusTexture;
   sky.cloudOn.value = 1;
+  // One cumulus system at a time. The baked decks remain available as comparison layers in Cloud Lab.
+  sky.deck.value = useTakram ? 0 : 1;
+  sky.cirrus.value = useTakram ? 0 : 1;
 
   const water = (game.water = new Water(sky));
   water.setupReflection(renderer, terrain);
@@ -203,6 +219,10 @@ async function boot() {
   $('start').addEventListener('click', start);
   if (params.has('debug')) $('title').classList.add('gone');
   if (params.has('play')) start();
+  if (params.has('cloudlab')) {
+    const { mountCloudLab } = await import('./debug/cloud-lab.js');
+    mountCloudLab(game);
+  }
   requestAnimationFrame(frame);
 }
 
@@ -235,7 +255,7 @@ function autoScale(rawDt) {
   if (avg > 1 / 48) { auto.slow += 1.5; auto.fast = 0; } else if (avg < 1 / 57) { auto.fast += 1.5; auto.slow = 0; } else { auto.slow = 0; auto.fast = 0; }
   if (auto.hold > 0) { auto.hold--; return; }
   // the clouds come down before the resolution does, and go back up only once it is full again
-  const clouds = game.clouds, tier = clouds.autoTier;
+  const clouds = pipeline.clouds, tier = clouds.autoTier;
   if (avg > 1 / 48 && clouds.on && tier === 'high' && clouds.quality === 'high') {
     // three seconds of it, then the clouds come down; the resolution waits until they have
     if (auto.slow >= 3) { clouds.setQuality('low'); auto.slow = 0; auto.hold = 2; }
@@ -303,9 +323,9 @@ function advance(dt, ctl) {
   const { flight, rider, chase, terrain, wake, fx, vortex } = game;
   game.gameplay.update(dt, ctl);             // may take the broom over (flight.auto) to land it
   // last step's cloud, for this step's unsteadiness (the cloud is sampled once the camera is placed)
-  flight.cloudInside = chase.cloudInside = game.clouds.inside;
+  flight.cloudInside = chase.cloudInside = useLegacyClouds ? game.clouds.inside : 0;
   flight.update(dt, ctl, t);
-  rider.update(dt, t, flight, terrain, game.clouds.inside);
+  rider.update(dt, t, flight, terrain, useLegacyClouds ? game.clouds.inside : 0);
   if (flight.touchdown > 0) fx.slam(flight, flight.touchdown, rider.sunVis);
   // the wake: step the vortex simulation, then let it blow over the ground field
   vortex.update(dt, flight, t, fx.env.wind);
@@ -328,11 +348,11 @@ function advance(dt, ctl) {
   // with the camera where it will be for this frame: is it in cloud?
   game.clouds.update(dt, t, flight, camera, vortex);
   // ...and everything that follows the cloud: the lens, the petals and spray, the mist off the wake
-  const ci = game.clouds.inside;
+  const ci = useLegacyClouds ? game.clouds.inside : 0;
   U.uCloudInside.value = ci;
   pipeline.finalMat.uniforms.uCloudInside.value = ci;
-  pipeline.finalMat.uniforms.uCloudLens.value = game.clouds.quality === 'low' ? 0 : game.clouds.lens;   // the low tier keeps only the lift
-  game.cloudfx.update(dt, t, flight);
+  pipeline.finalMat.uniforms.uCloudLens.value = useLegacyClouds && game.clouds.quality !== 'low' ? game.clouds.lens : 0;   // the low tier keeps only the lift
+  if (useLegacyClouds) game.cloudfx.update(dt, t, flight);
   fx.update(dt, t, flight, camera, rider.sunVis, pipeline.size, pipeline.reversed);
   // trails off the two edges of the bristle head
   rider.group.updateMatrixWorld(true);
@@ -377,7 +397,7 @@ function step(dt) {
   advance(dt, game.override || (game.state === 'play' ? input : autopilot()));
   applyFov();
   const f = game.flight;
-  game.sound.update(dt, { speed: f.speed, boosting: f.boosting, contact: game.fx.contact, surface: game.fx.surface, roll: f.roll, shore: Math.max(shoreNear(dt), (game.river.near || 0) * 1.6), agl: f.agl * (game.river.near > 0.2 ? 0.2 : 1), cloud: game.clouds.inside });
+  game.sound.update(dt, { speed: f.speed, boosting: f.boosting, contact: game.fx.contact, surface: game.fx.surface, roll: f.roll, shore: Math.max(shoreNear(dt), (game.river.near || 0) * 1.6), agl: f.agl * (game.river.near > 0.2 ? 0.2 : 1), cloud: useLegacyClouds ? game.clouds.inside : 0 });
   hud(dt);
 }
 
