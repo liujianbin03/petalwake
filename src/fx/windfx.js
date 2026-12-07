@@ -33,7 +33,7 @@ export class WindFX {
     this.noise = noise;
     this.flakes = new Flakes(12000);
     this.sprites = new Sprites(depthUniform, 7000);
-    this.ribbons = [new Ribbon(44, 0.7), new Ribbon(44, 0.7)];
+    this.ribbons = [new Ribbon(64, 1.05), new Ribbon(64, 1.05)];
     this.group = new THREE.Group();
     this.group.add(this.flakes.mesh, this.sprites.mesh, this.ribbons[0].mesh, this.ribbons[1].mesh);
     this.acc = new Float32Array(32);
@@ -460,10 +460,18 @@ export class WindFX {
   /** Light arriving on small bright things (spray, mist) for a given sun visibility. */
   sunTint(vis) { return uSun(vis); }
 
-  /** Bristle trails: call after the rider's matrices are current. */
-  updateRibbons(dt, left, right, camPos, strength) {
-    this.ribbons[0].update(dt, left, camPos, 0.11, strength);
-    this.ribbons[1].update(dt, right, camPos, 0.11, strength);
+  /** Bristle trails: call after the rider's matrices are current. cloudWake (0..1) condenses luminous wingtip cloud contrails. */
+  updateRibbons(dt, left, right, camPos, strength, cloudWake = 0) {
+    const w = 0.11 + 0.28 * cloudWake;
+    const reach = 3.4 + 18.0 * cloudWake;
+    const str = Math.max(strength, cloudWake * 0.92);
+    const rCol = 1.0 + 0.55 * cloudWake, gCol = 1.0 + 0.58 * cloudWake, bCol = 1.0 + 0.66 * cloudWake;
+    for (let i = 0; i < 2; i++) {
+      this.ribbons[i].material.uniforms.uColor.value.set(rCol, gCol, bCol);
+      this.ribbons[i].life = 0.72 + 0.55 * cloudWake;
+    }
+    this.ribbons[0].update(dt, left, camPos, w, str, reach);
+    this.ribbons[1].update(dt, right, camPos, w, str, reach);
   }
 
   /** A dive lands: whatever is underneath is thrown outward in a ring. hit = how hard (m/s). */

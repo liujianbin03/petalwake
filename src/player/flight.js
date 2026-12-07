@@ -470,9 +470,10 @@ export class Flight {
     // ---- bookkeeping for effects
     this._book(ground, dt);
 
-    // skimming close to anything fills the gust meter
+    // skimming close to anything — or flying through / skimming a cloud — fills the gust meter
     const near = clamp(1 - (this.agl - 1.0) / 7.0, 0, 1);
-    if (!wantBoost) this.gust = Math.min(1, this.gust + dt * (0.035 + 0.17 * near * near));
+    const cloudCharge = Math.max(this.cloudInside || 0, (this.cloudSkim || 0) * 0.75);
+    if (!wantBoost) this.gust = Math.min(1, this.gust + dt * (0.035 + 0.17 * near * near + 0.14 * cloudCharge));
   }
 }
 

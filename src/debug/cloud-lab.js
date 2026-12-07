@@ -32,6 +32,7 @@ const NEUTRAL = { exposure: 1, blur: 0, bloom: 0, rays: 0, saturation: 1, contra
 const GAME_GRADE = { exposure: 1, blur: 1, bloom: 0.085, rays: 0.55, saturation: 1.12, contrast: 1.04 };
 
 export function mountCloudLab(game) {
+  if (game.stylized && !game.takram) return mountStylizedLab(game);
   const clouds = game.takram;
   if (!clouds) return null;
   const effect = clouds.effect;
@@ -170,5 +171,103 @@ export function mountCloudLab(game) {
   sync();
   $('footer').textContent = 'Paused for review. Camera buttons use PW.view.';
   game.cloudLab = { root, sync, close, capture: (name) => game.shot(name, 1280, 720, 12) };
+  return game.cloudLab;
+}
+
+function mountStylizedLab(game) {
+  const clouds = game.stylized;
+  const P = clouds.params;
+  const wasPaused = game.paused;
+  document.exitPointerLock?.();
+
+  const root = document.createElement('aside');
+  root.id = 'cloudLab';
+  const style = document.createElement('style');
+  style.textContent = CSS;
+  root.appendChild(style);
+  root.innerHTML += `
+    <header><strong>Cloud Lab</strong><small>stylized · 3D MSAA</small><button class="clClose" title="Close">×</button></header>
+    <div class="clBody">
+      <section><h2>Layers</h2><div class="clChecks" id="clLayers"></div></section>
+      <section><h2>Ghibli Shading & Shape</h2><div id="clShape"></div></section>
+      <section><h2>Wake & Fly-through</h2><div id="clWake"></div>
+        <div style="height:6px"></div><div class="clButtons" id="clTest"></div></section>
+      <section><h2>Camera & Capture</h2><div class="clButtons" id="clCameras"></div>
+        <div style="height:6px"></div><div class="clButtons" id="clActions"></div>
+        <textarea id="clJson" hidden readonly spellcheck="false"></textarea></section>
+    </div><footer></footer>`;
+  document.body.appendChild(root);
+  const $ = (q) => root.querySelector(q);
+  const controls = [];
+
+  const button = (parent, label, onClick) => {
+    const el = document.createElement('button');
+    el.textContent = label;
+    el.addEventListener('click', () => onClick(el));
+    parent.appendChild(el);
+    return el;
+  };
+  const slider = (parent, label, min, max, step, get, set, format = (v) => v) => {
+    const row = document.createElement('label');
+    const name = document.createElement('span'); name.textContent = label;
+    const input = document.createElement('input'); input.type = 'range'; input.min = min; input.max = max; input.step = step;
+    const output = document.createElement('output');
+    input.addEventListener('input', () => { set(+input.value); output.value = format(+input.value); });
+    row.append(name, input, output); parent.appendChild(row);
+    controls.push(() => { const value = get(); input.value = value; output.value = format(value); });
+  };
+  const check = (parent, label, get, set) => {
+    const row = document.createElement('label'); row.className = 'check';
+    const input = document.createElement('input'); input.type = 'checkbox';
+    const text = document.createElement('span'); text.textContent = label;
+    input.addEventListener('change', () => set(input.checked));
+    row.append(input, text); parent.appendChild(row);
+    controls.push(() => { input.checked = !!get(); });
+  };
+  const sync = () => {
+    for (const u of controls) u();
+    const s = clouds.settings();
+    $('header small').textContent = `stylized · ${s.visibleClouds}/${s.clouds} clouds`;
+  };
+
+  check($('#clLayers'), '3D Clouds', () => clouds.on, (v) => { clouds.on = v; });
+  check($('#clLayers'), 'High cirrus', () => game.sky.cirrus.value > 0, (v) => { game.sky.cirrus.value = v ? 0.28 : 0; });
+  check($('#clLayers'), 'Low clouds', () => P.showLow, (v) => { P.showLow = v; });
+  check($('#clLayers'), 'Mid cumulus', () => P.showMid, (v) => { P.showMid = v; });
+  check($('#clLayers'), 'Horizon ring', () => P.showHorizon, (v) => { P.showHorizon = v; });
+  check($('#clLayers'), 'Pause sim', () => game.paused, (v) => { game.paused = v; });
+
+  slider($('#clShape'), 'Billow fluff', 0, 2, 0.05, () => P.fluff, (v) => { P.fluff = v; }, (v) => v.toFixed(2));
+  slider($('#clShape'), 'Edge softness', 0, 1, 0.02, () => P.softness, (v) => { P.softness = v; }, (v) => v.toFixed(2));
+  slider($('#clShape'), 'Shadow depth', 0, 1.4, 0.02, () => P.shadowDepth, (v) => { P.shadowDepth = v; }, (v) => v.toFixed(2));
+  slider($('#clShape'), 'Silver lining', 0, 2, 0.05, () => P.silver, (v) => { P.silver = v; }, (v) => v.toFixed(2));
+  slider($('#clShape'), 'Sun warmth', 0, 1.5, 0.05, () => P.warmth, (v) => { P.warmth = v; }, (v) => v.toFixed(2));
+  slider($('#clShape'), 'Cloud scale', 0.6, 1.5, 0.02, () => P.scale, (v) => { P.scale = v; }, (v) => v.toFixed(2));
+  slider($('#clShape'), 'Altitude shift', -150, 300, 10, () => P.altitudeOffset, (v) => { P.altitudeOffset = v; }, (v) => `${v.toFixed(0)}m`);
+  slider($('#clWake'), 'Wake carving', 0, 2.5, 0.05, () => P.wakeStrength, (v) => { P.wakeStrength = v; }, (v) => v.toFixed(2));
+  slider($('#clWake'), 'Cloud wisps', 0, 2.0, 0.05, () => P.wispStrength, (v) => { P.wispStrength = v; }, (v) => v.toFixed(2));
+
+  button($('#clTest'), 'Fly into cloud', () => { game.paused = false; clouds.enter(0); sync(); });
+  button($('#clTest'), 'Skim cloud top', () => { game.paused = false; clouds.skimTop(0); sync(); });
+  button($('#clTest'), '3-Cloud chain', () => { game.paused = false; clouds.chainRun(); sync(); });
+
+  for (const [name, pose] of Object.entries(CAMERAS)) button($('#clCameras'), name, () => { game.view(...pose); sync(); });
+  button($('#clActions'), 'Copy JSON', async () => {
+    const data = JSON.stringify(clouds.settings(), null, 2);
+    const area = $('#clJson'); area.hidden = false; area.value = data; area.focus(); area.select();
+    try { await navigator.clipboard.writeText(data); $('footer').textContent = 'Parameters copied.'; }
+    catch { $('footer').textContent = 'Select and copy the JSON below.'; }
+  });
+
+  const close = () => {
+    game.paused = wasPaused;
+    root.remove();
+    delete game.cloudLab;
+  };
+  $('.clClose').addEventListener('click', close);
+  root.addEventListener('keydown', (event) => { if (event.key === 'Escape') close(); });
+  sync();
+  $('footer').textContent = 'Live 3D Stylized Cloud Lab (full-res MSAA).';
+  game.cloudLab = { root, sync, close };
   return game.cloudLab;
 }

@@ -536,7 +536,7 @@ export class Ribbon {
 
   reset() { this.age.fill(1e9); this.n = 0; }
 
-  update(dt, p, camPos, width, strength) {
+  update(dt, p, camPos, width, strength, reach = 3.4) {
     const L = this.len;
     for (let i = 0; i < L; i++) this.age[i] += dt;
     this._acc += dt;
@@ -562,13 +562,13 @@ export class Ribbon {
       let sx = ty * cz - tz * cy, sy = tz * cx - tx * cz, sz = tx * cy - ty * cx;
       const sl = Math.hypot(sx, sy, sz) || 1;
       const a = Math.min(this.age[i] / this.life, 1);
-      const wd = width * (0.35 + 1.4 * a) / sl;
+      const wd = width * (0.35 + 1.55 * a) / sl;
       sx *= wd; sy *= wd; sz *= wd;
       const o = k * 6;
       P[o] = x - sx; P[o + 1] = y - sy; P[o + 2] = z - sz; P[o + 3] = x + sx; P[o + 4] = y + sy; P[o + 5] = z + sz;
       // fade with distance from the bristles, and long before the trail can sweep past the lens
       const dh = Math.hypot(x - p.x, y - p.y, z - p.z), dc = Math.sqrt(cx * cx + cy * cy + cz * cz);
-      const fade = Math.max(0, 1 - Math.max(0, dh - 0.8) / 3.4) * Math.min(1, Math.max(0, (dc - 2.5) / 3.5));
+      const fade = Math.max(0, 1 - Math.max(0, dh - 0.8) / reach) * Math.min(1, Math.max(0, (dc - 2.2) / 3.2));
       const u = k * 6;
       UV[u] = 0; UV[u + 1] = live ? a : 1; UV[u + 2] = fade; UV[u + 3] = 1; UV[u + 4] = live ? a : 1; UV[u + 5] = fade;
       px = x; py = y; pz = z;

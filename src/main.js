@@ -8,6 +8,7 @@ import { Water } from './world/water.js';
 import { CloudBaker } from './world/clouds.js';
 import { makeCloudField } from './world/cloudfield.js';
 import { CloudVolume } from './world/cloudvolume.js';
+import { StylizedClouds } from './world/stylized-clouds.js';
 import { Meadow } from './world/meadow.js';
 import { Input } from './player/input.js';
 import { Flight, SPEEDS } from './player/flight.js';
@@ -31,8 +32,9 @@ const $ = (id) => document.getElementById(id);
 const canvas = $('view');
 const params = new URLSearchParams(location.search);
 const cloudMode = params.get('clouds');
-const useTakram = cloudMode !== 'off' && cloudMode !== 'legacy';
+const useTakram = cloudMode === 'takram';
 const useLegacyClouds = cloudMode === 'legacy';
+const useStylizedClouds = cloudMode !== 'off' && !useTakram && !useLegacyClouds;
 const cloudQuality = cloudMode === 'low' || (cloudMode !== 'high' && params.get('q') === 'low') ? 'low' : 'high';
 const cloudPreset = params.get('cloudpreset') || 'petalwake';
 applyDom();
@@ -116,16 +118,24 @@ async function boot() {
   const cloudfield = (game.cloudfield = makeCloudField({ terrain, sun: U.uSunDir.value.toArray() }));
   U.uCloudMap.value = cloudfield.map;
   U.uCloudNoise3.value = cloudfield.noise3;
-  U.uCloudShade.value.set(useTakram ? 0 : 0.42, cloudfield.bound.x, cloudfield.bound.z, cloudfield.bound.r);   // legacy weather shadows only belong with legacy clouds
+  U.uCloudShade.value.set(useLegacyClouds ? 0.42 : 0, cloudfield.bound.x, cloudfield.bound.z, cloudfield.bound.r);
   cloudfield.drift = () => cloudfield.driftAt(game.time);                 // debug hooks: PW.cloudfield.*
   cloudfield.debugShadow = (x, z) => cloudfield.shadowAt(x, z);
-  // The legacy volume and its gameplay effects are opt-in; Takram is the default visuals.
-  const cloudQ = cloudMode === 'legacy' ? cloudQuality : 'off';
+  const cloudQ = useLegacyClouds ? cloudQuality : 'off';
   const clouds = (game.clouds = new CloudVolume(renderer, cloudfield, { quality: cloudQ, debug: params.has('debug') }));
   clouds.autoTier = cloudQ;                                      // what the URL asked for: autoScale() steps away from it and back
   clouds.game = game;                                                     // debug hooks: PW.clouds.enter() flies the broom
   pipeline.clouds = clouds;
-  if (useTakram) {
+  if (useStylizedClouds) {
+    const stylized = (game.stylized = new StylizedClouds(renderer, terrain, { sun: U.uSunDir.value.toArray(), quality: cloudQuality }));
+    stylized.game = game;
+    world.add(stylized.mesh);
+    pipeline.overlay.add(stylized.wispsMesh);
+    U.uCloudMap.value = stylized.map;
+    U.uCloudShade.value.set(0.36, stylized.bound.x, stylized.bound.z, stylized.bound.r);
+    U.uCloudVolOn.value = 1;
+    pipeline.clouds = stylized;
+  } else if (useTakram) {
     try {
       const { TakramClouds } = await import('./world/takram-clouds.js');
       game.takram = pipeline.clouds = await TakramClouds.load(renderer, camera, cloudQuality, cloudPreset);
@@ -143,17 +153,23 @@ async function boot() {
   world.add(sky.mesh);
   // the far deck and the cirrus, painted once into sky textures
   const skyBake = (game.skyBake = new CloudBaker(renderer));
-  skyBake.begin();
-  while (!skyBake.done) {
-    setLoad(0.45 + 0.4 * skyBake.step(2), t('painting the sky…'));
+  if (useStylizedClouds || (useTakram && !params.has('cloudlab'))) {
+    setLoad(0.65, t('painting the sky…'));
+    skyBake.bakeCirrusOnly();
     await tick();
+  } else {
+    skyBake.begin();
+    while (!skyBake.done) {
+      setLoad(0.45 + 0.4 * skyBake.step(2), t('painting the sky…'));
+      await tick();
+    }
   }
   sky.cloudTex.value = skyBake.texture;
   sky.cirrusTex.value = skyBake.cirrusTexture;
   sky.cloudOn.value = 1;
-  // One cumulus system at a time. The baked decks remain available as comparison layers in Cloud Lab.
-  sky.deck.value = useTakram ? 0 : 1;
-  sky.cirrus.value = useTakram ? 0 : 1;
+  // One cumulus system at a time. Stylized mode keeps delicate high cirrus wisps over the 3D cumulus.
+  sky.deck.value = (useTakram || useStylizedClouds) ? 0 : 1;
+  sky.cirrus.value = useTakram ? 0 : useStylizedClouds ? 0.28 : 1;
 
   const water = (game.water = new Water(sky));
   water.setupReflection(renderer, terrain);
@@ -184,7 +200,8 @@ async function boot() {
   game.strip = new Strip(renderer, vortex);
   const fx = (game.fx = new WindFX(terrain, noise, pipeline.uDepth));
   fx.vortex = vortex;
-  game.cloudfx = new CloudFX(clouds, vortex, fx.sprites);               // mist off the wake, in cloud
+  const activeCloudSystem = game.stylized || clouds;
+  game.cloudfx = new CloudFX(activeCloudSystem, vortex, fx.sprites);               // mist off the wake, in cloud
   fx.strip = game.strip;
   pipeline.overlay.add(fx.group);
   // the shore: tide lines, what clings to the rocks, and the crabs. Decoration only, so it is loaded
@@ -319,13 +336,15 @@ const _sp = [0, 0, 0, 0];
 function advance(dt, ctl) {
   const t = game.time;
   game.sky.update(t);
-  game.cloudfield.update(t);                 // the weather slides downwind
+  if (!useStylizedClouds) game.cloudfield.update(t); // stylized clouds drive uCloudXform themselves
   const { flight, rider, chase, terrain, wake, fx, vortex } = game;
+  const activeClouds = useStylizedClouds ? game.stylized : useLegacyClouds ? game.clouds : null;
   game.gameplay.update(dt, ctl);             // may take the broom over (flight.auto) to land it
   // last step's cloud, for this step's unsteadiness (the cloud is sampled once the camera is placed)
-  flight.cloudInside = chase.cloudInside = useLegacyClouds ? game.clouds.inside : 0;
+  flight.cloudInside = chase.cloudInside = activeClouds ? activeClouds.inside : 0;
+  flight.cloudSkim = activeClouds?.skim || 0;
   flight.update(dt, ctl, t);
-  rider.update(dt, t, flight, terrain, useLegacyClouds ? game.clouds.inside : 0);
+  rider.update(dt, t, flight, terrain, activeClouds ? Math.max(activeClouds.inside, activeClouds.riderInside || 0) : 0);
   if (flight.touchdown > 0) fx.slam(flight, flight.touchdown, rider.sunVis);
   // the wake: step the vortex simulation, then let it blow over the ground field
   vortex.update(dt, flight, t, fx.env.wind);
@@ -334,7 +353,8 @@ function advance(dt, ctl) {
   if (game.state === 'play' || params.has('debug')) game.strip.update(dt);
   if (!game.freeCam) {
     chase.update(dt, t, (x, z) => flight.surfaceAt(x, z, t));
-    game.fov = chase.fovOut;
+    // Subtle exhilarating FOV breath when bursting through a cloud wall
+    game.fov = chase.fovOut + (game.stylized?.breakPulse || 0) * 2.6;
   }
   if (game.rig && !game.freeCam) {
     // debug rig: camera offset in the rider's frame (right, up, back), looking at the rider
@@ -346,20 +366,27 @@ function advance(dt, ctl) {
     game.fov = r[5] || 60;
   }
   // with the camera where it will be for this frame: is it in cloud?
-  game.clouds.update(dt, t, flight, camera, vortex);
+  if (useStylizedClouds) {
+    game.stylized.update(dt, t, flight, camera, vortex);
+    U.uCloudVolOn.value = game.stylized.on ? 1 : 0;
+  } else {
+    game.clouds.update(dt, t, flight, camera, vortex);
+  }
   // ...and everything that follows the cloud: the lens, the petals and spray, the mist off the wake
-  const ci = useLegacyClouds ? game.clouds.inside : 0;
+  const ci = activeClouds ? activeClouds.inside : 0;
   U.uCloudInside.value = ci;
   pipeline.finalMat.uniforms.uCloudInside.value = ci;
-  pipeline.finalMat.uniforms.uCloudLens.value = useLegacyClouds && game.clouds.quality !== 'low' ? game.clouds.lens : 0;   // the low tier keeps only the lift
+  pipeline.finalMat.uniforms.uCloudLens.value = activeClouds && activeClouds.quality !== 'low' ? activeClouds.lens : 0;
+  // Stylized clouds drive their own matching 1024px cauliflower wisps; legacy CloudFX only serves legacy volumes
   if (useLegacyClouds) game.cloudfx.update(dt, t, flight);
   fx.update(dt, t, flight, camera, rider.sunVis, pipeline.size, pipeline.reversed);
-  // trails off the two edges of the bristle head
+  // trails off the two edges of the bristle head (+ condensed cloud contrails when skimming/piercing clouds)
   rider.group.updateMatrixWorld(true);
   _bl.set(-0.17, -0.02, 1.16).applyMatrix4(rider.group.matrixWorld);
   _br.set(0.17, -0.02, 1.16).applyMatrix4(rider.group.matrixWorld);
   const trail = THREE.MathUtils.clamp((flight.speed - 34) / 26, 0, 1) * 0.42 + flight.boosting * 0.5;
-  fx.updateRibbons(dt, _bl, _br, camera.position, trail);
+  const cloudRibbon = useStylizedClouds ? game.stylized.ribbonBoost : 0;
+  fx.updateRibbons(dt, _bl, _br, camera.position, trail, cloudRibbon);
   game.river.update(dt, fx.sprites, camera.position, fx.sunTint(rider.sunVis));
   // wind seeds
   const got = game.seeds.update(dt, flight.pos);
@@ -397,7 +424,8 @@ function step(dt) {
   advance(dt, game.override || (game.state === 'play' ? input : autopilot()));
   applyFov();
   const f = game.flight;
-  game.sound.update(dt, { speed: f.speed, boosting: f.boosting, contact: game.fx.contact, surface: game.fx.surface, roll: f.roll, shore: Math.max(shoreNear(dt), (game.river.near || 0) * 1.6), agl: f.agl * (game.river.near > 0.2 ? 0.2 : 1), cloud: useLegacyClouds ? game.clouds.inside : 0 });
+  const activeClouds = useStylizedClouds ? game.stylized : useLegacyClouds ? game.clouds : null;
+  game.sound.update(dt, { speed: f.speed, boosting: f.boosting, contact: game.fx.contact, surface: game.fx.surface, roll: f.roll, shore: Math.max(shoreNear(dt), (game.river.near || 0) * 1.6), agl: f.agl * (game.river.near > 0.2 ? 0.2 : 1), cloud: activeClouds ? Math.max(activeClouds.inside, activeClouds.riderInside || 0) : 0 });
   hud(dt);
 }
 
@@ -412,6 +440,7 @@ function render(dt) {
   game.meadow.update(camera);
   game.town.update(dt, U.uTime.value, camera);
   game.water.update(camera);
+  game.stylized?.updateView(camera);
   renderer.info.reset();
   pipeline.render(world, camera, dt);
   game.stats = { calls: renderer.info.render.calls, tris: renderer.info.render.triangles, nodes: game.terrain.mainView.count, ...game.meadow.stats, flakes: game.fx.flakes.count, sprites: game.fx.sprites.count, cloudPuffs: game.cloudfx.count };

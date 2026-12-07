@@ -116,6 +116,7 @@ export class VortexWake {
     this.irx = f();                    // 1 / (radius of that pocket of air)^2
     this.asym = f();                   // imbalance between the two cores: right is (1 + a) k, left (1 - a) k
     this.s = f();                      // distance along the trail when shed (phase for the waviness)
+    this.inCloud = f();                // 0..1: how much cloud moisture/density this wake station carries
     this.head = 0; this.count = 0; this.arc = 0; this.frame = 0;
     this.strength = 0;
     this.time = 0;
@@ -172,6 +173,73 @@ export class VortexWake {
     return n > 1 ? n : 0;
   }
 
+  /** Mark the fresh wake station with cloud contact strength (0..1) for cloud-wake interaction. */
+  markCloud(density) {
+    if (this.count < 1) return;
+    const d = density > 1 ? 1 : density < 0 ? 0 : density;
+    if (d > this.inCloud[this.head]) this.inCloud[this.head] = d;
+  }
+
+  /**
+   * Arc-length resampled counter-rotating dual-core wake snapshot for 3D stylized cloud carving &
+   * billowing wake interaction. Writes up to `count` stations into Float32Arrays:
+   *   outA: x, y, z, effective radius (m)
+   *   outB: strength (0..1), ageNorm (0..1), asym, halfSpan (m)
+   *   outAxis: lateral axis lx, 0, lz, downwash (m)
+   *   outBound: [cx, cy, cz, r] bounding sphere of active wake (r = 0 when inactive)
+   */
+  cloudWakeSnapshot(count, outA, outB, outAxis, outBound) {
+    const n = this.count;
+    if (n < 2) {
+      outBound[3] = 0;
+      return 0;
+    }
+    const maxArc = 170;
+    const headArc = this.s[this.head];
+    let lastR = 1;
+    for (let r = 1; r < n; r++) {
+      const i = (this.head - r + N) % N;
+      if (this.age[i] > LIFE || headArc - this.s[i] > maxArc) break;
+      lastR = r;
+    }
+    const spanR = Math.max(1, lastR);
+    let minX = 1e9, minY = 1e9, minZ = 1e9, maxX = -1e9, maxY = -1e9, maxZ = -1e9;
+    let written = 0;
+    let maxRad = 0;
+    for (let slot = 0; slot < count; slot++) {
+      const r = Math.min(lastR, Math.max(1, Math.round(1 + (slot / Math.max(1, count - 1)) * (spanR - 1))));
+      const i = (this.head - r + N) % N;
+      const ageNorm = Math.min(1, this.age[i] / LIFE);
+      const lifeFade = Math.max(0, 1 - ageNorm);
+      const strength = Math.min(1, this.kb[i] / 26) * lifeFade;
+      if (strength < 0.02) continue;
+      const o = written * 4;
+      const halfSpan = Math.min(14, Math.max(1.2, 0.5 * Math.abs(this.yr[i] - this.yl[i]) + this.r0[i] * 1.1));
+      const rad = Math.min(26, Math.max(6.5, 5.2 + this.k[i] * 0.24 + this.r0[i] * 2.2 + ageNorm * 7.5));
+      const x = this.ox[i], y = this.oy[i], z = this.oz[i];
+      outA[o] = x; outA[o + 1] = y; outA[o + 2] = z; outA[o + 3] = rad;
+      outB[o] = strength; outB[o + 1] = ageNorm; outB[o + 2] = this.asym[i]; outB[o + 3] = halfSpan;
+      outAxis[o] = this.lx[i]; outAxis[o + 1] = this.uy[i]; outAxis[o + 2] = this.lz[i];
+      outAxis[o + 3] = Math.min(8, 0.5 * (this.zl[i] + this.zr[i]));
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      if (rad > maxRad) maxRad = rad;
+      written++;
+    }
+    for (let slot = written; slot < count; slot++) {
+      outB[slot * 4] = 0;
+    }
+    if (written === 0) {
+      outBound[3] = 0;
+      return 0;
+    }
+    const cx = 0.5 * (minX + maxX), cy = 0.5 * (minY + maxY), cz = 0.5 * (minZ + maxZ);
+    outBound[0] = cx; outBound[1] = cy; outBound[2] = cz;
+    outBound[3] = 0.5 * Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) + maxRad + 16;
+    return written;
+  }
+
   _ground(x, z) {
     const h = this.terrain.heightAt(x, z);
     if (this.river) { const r = this.river.levelAt(x, z); if (r > h) return r; }
@@ -196,7 +264,7 @@ export class VortexWake {
   }
 
   _copy(a, b) {
-    for (const k of ['ox', 'oy', 'oz', 'tx', 'ty', 'tz', 'lx', 'lz', 'ux', 'uy', 'uz', 'yl', 'zl', 'yr', 'zr', 'hl', 'hr', 'dl', 'dr', 'gk', 'kb', 'k', 'ki', 'r0', 'rc2', 'age', 'ax0', 'ax', 'irx', 'asym', 's']) this[k][b] = this[k][a];
+    for (const k of ['ox', 'oy', 'oz', 'tx', 'ty', 'tz', 'lx', 'lz', 'ux', 'uy', 'uz', 'yl', 'zl', 'yr', 'zr', 'hl', 'hr', 'dl', 'dr', 'gk', 'kb', 'k', 'ki', 'r0', 'rc2', 'age', 'ax0', 'ax', 'irx', 'asym', 's', 'inCloud']) this[k][b] = this[k][a];
   }
 
   /**
@@ -268,6 +336,7 @@ export class VortexWake {
       this.ax0[h] = this.ax[h] = V * F0;
       this.irx[h] = 1 / (R_AX * R_AX * (1 + k / 26));
       this.s[h] = this.arc + ds;
+      this.inCloud[h] = 0;
       this._touch(h);
     }
 

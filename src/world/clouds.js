@@ -130,6 +130,24 @@ export class CloudBaker {
     this.cirrus.dispose();
   }
 
+  /** Bake only the high cirrus texture (fast path when 3D stylized or Takram clouds handle cumulus). */
+  bakeCirrusOnly() {
+    const r = this.renderer;
+    const prevAuto = r.autoClear;
+    r.autoClear = true;
+    r.setRenderTarget(this.final);
+    r.setClearColor(0x000000, 0);
+    r.clear();
+    this.quad.material = this.cirrusMat;
+    r.setRenderTarget(this.cirrus);
+    r.render(this.scene, this.cam);
+    r.setClearColor(0x000000, 1);
+    r.setRenderTarget(null);
+    r.autoClear = prevAuto;
+    this.done = true;
+    this.disposeBakeResources();
+  }
+
   /** Bake everything now (blocking). */
   bakeAll() { this.begin(); while (!this.done) this.step(4); }
 }
