@@ -3,14 +3,16 @@
 // stays level and the cushion under the broom never knows - plus a spiral of sparks and petals
 // thrown off the turning broom, a rush of air, and a little gust for the nerve of it.
 import { mote, streak, GOLD, PETAL, PALE } from './sparks.js';
+import { SPEEDS } from '../player/flight.js';
 import { t } from '../i18n/index.js';
 
 export const FLIP = {
-  SEEDS: 10,        // wind seeds to catch before the trick is hers
-  T: 0.7,           // s: the roll
-  HOP: 0.55,        // m: height of the hop
-  GUST: 0.12,       // gust handed back for landing it
-  COOL: 1.1,        // s before the next one
+  SEEDS: 0,         // unlocked right away so players can barrel-roll & chain boost from the start!
+  T: 0.66,          // s: the roll
+  HOP: 0.62,        // m: height of the hop
+  GUST: 0.24,       // gust handed back for landing it
+  SPEED_KICK: 9.5,  // m/s: snappy wind-whip surge on kickflip
+  COOL: 0.95,       // s before the next one
 };
 
 const TAU = Math.PI * 2;
@@ -29,7 +31,7 @@ export class Kickflip {
     this.game = game;
     this.store = store;
     this.hud = hud;
-    this.unlocked = !!store.get('kickflip.v1', false);
+    this.unlocked = true;
     this.t = -1;              // seconds into the roll (-1: not rolling)
     this.cool = 0;
     this.after = 1e9;         // seconds since it finished (the broom is still settling)
@@ -49,7 +51,10 @@ export class Kickflip {
     // roll into the turn she is in, to the right from level
     this.dir = f.roll < -0.06 ? -1 : 1;
     this.count++;
-    g.sound?.whoosh?.(0.9);
+    // Snappy aerial dash burst on kickflip initiation!
+    f.speed = Math.min(SPEEDS.VMAX, f.speed + FLIP.SPEED_KICK);
+    f.boostImpulse = Math.max(f.boostImpulse || 0, 0.75);
+    g.sound?.whoosh?.(0.95);
     return true;
   }
 

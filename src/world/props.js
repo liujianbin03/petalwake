@@ -8,7 +8,7 @@ import { NOISE, NOISE_TEX, ATMOSPHERE, CLOUD_SHADOW, TERRAIN_LOOKUP, WIND, SHADO
 import { SKY_UNIFORMS } from './sky.js';
 
 const CELL = 48;
-const BATCH_SIZE = 768;       // metres per render batch; collisions use the finer grid above
+const BATCH_SIZE = 384;       // tighter spatial batches for crisp frustum & distance culling
 const WIND_MARGIN = 2;        // metres of world-space sway, leaf flutter and wake displacement
 
 export class Props {
@@ -26,6 +26,7 @@ export class Props {
     this.group = new THREE.Group();
     this.grid = new Map();
     this.counts = {};
+    this._batches = [];
     const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), p = new THREE.Vector3(), sc = new THREE.Vector3();
     for (const { name, gltf, info, list } of loaded) {
       let src = null;
@@ -57,17 +58,29 @@ export class Props {
           this._addDisc({ x: (lx * c + lz * sn) * s + x, z: (-lx * sn + lz * c) * s + z, r: r * s * (hasWind ? 0.6 : 0.92), y0: y + y0 * s, y1: y + y1 * s });
         }
       }
+      const maxDist = name === 'lighthouse' ? 3600 : (hasWind || info.radius > 3.2 ? 1050 : 620);
       for (const batch of batches.values()) {
         const mesh = new THREE.InstancedMesh(g, mat, batch.length);
         batch.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
         mesh.instanceMatrix.needsUpdate = true;
         mesh.computeBoundingSphere();
         if (hasWind) mesh.boundingSphere.radius += WIND_MARGIN;
-        mesh.renderOrder = 300;
+        mesh.renderOrder = 55; // early-Z occluder ahead of terrain (200)
         this.group.add(mesh);
+        this._batches.push({ mesh, sphere: mesh.boundingSphere, maxDist });
       }
       this.counts[name] = list.length;
       if (name === 'lighthouse' && list.length) this._beacon(list[0], info);
+    }
+  }
+
+  /** Cull distant sub-pixel prop batches (>620..1050m, keeping landmarks like the lighthouse visible far away). */
+  update(camera) {
+    const p = camera.position;
+    for (let i = 0; i < this._batches.length; i++) {
+      const b = this._batches[i];
+      const limit = b.maxDist + b.sphere.radius;
+      b.mesh.visible = p.distanceToSquared(b.sphere.center) <= limit * limit;
     }
   }
 
@@ -232,6 +245,9 @@ void main(){
   float ndl = dot(N, uSunDir);
   // leaves pass light through and scatter it around; stone does not
   alb *= mix(1.0, 1.75, leaf);
+  // Winter snow settling softly on top of wind-bent tree crowns, boulders, standing stones & lighthouse cap
+  float propSnow = uWeather.x * smoothstep(0.42, 0.78, N.y) * mix(0.88, 0.72, leaf);
+  alb = mix(alb, vec3(0.88, 0.93, 0.99), propSnow);
   float dif = mix(saturate(ndl), saturate(ndl * 0.55 + 0.45), leaf);
   float foot = smoothstep(-0.2, 1.6, vInfo.x);                       // contact shade where it meets the ground
   float ao = mix(0.55, 1.0, foot) * mix(1.0, 0.6 + 0.4 * saturate(N.y * 0.5 + 0.7), leaf);

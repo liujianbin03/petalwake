@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { World } from '../core/ctx.js';
 import { waveHeight } from '../world/water.js';
 
-const CRUISE = 33, BOOST = 62, SLOW = 13, VMIN = 8, VMAX = 92;
+const CRUISE = 42, BOOST = 84, SLOW = 22, VMIN = 16, VMAX = 126;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const damp = (cur, target, rate, dt) => cur + (target - cur) * (1 - Math.exp(-rate * dt));
 const smooth01 = (x) => { const t = clamp(x, 0, 1); return t * t * (3 - 2 * t); };
@@ -36,8 +36,14 @@ export class Flight {
     this.speed = CRUISE;
     this.turnRate = 0;
     this.pitchRate = 0;
-    this.gust = 0.35;  // boost meter 0..1
+    this.gust = 0.55;  // boost meter 0..1 (generous starting gust so boosting feels great right off launch)
     this.boosting = 0; // 0..1 smoothed
+    this.boostImpulse = 0; // 0..1 crisp kick when engaging boost
+    this._wasBoost = false;
+    this.draft = 0;    // 0..1 canyon / cliffside / ridge updraft strength
+    this.charging = 0; // 0..1 active gust recharge indicator for subtle HUD feedback
+    this.waterfallBurst = 0; // one-shot surge when flying through the fjord waterfall spray
+    this._fallCd = 0;
     this.agl = 100;    // height above ground or sea
     this.overWater = false;
     this.surfaceY = 0;
@@ -279,9 +285,9 @@ export class Flight {
     if (this.auto) { this._autoStep(dt, time); return; }
     const T = this.terrain;
 
-    // ---- steering
-    const speedK = clamp((this.speed - VMIN) / (CRUISE - VMIN), 0.35, 1.6);
-    const maxTurn = 1.28 / Math.pow(speedK, 0.42);
+    // ---- steering (calibrated for higher cruise/boost speeds so canyon carving stays nimble)
+    const speedK = clamp((this.speed - VMIN) / (CRUISE - VMIN), 0.40, 2.2);
+    const maxTurn = 1.38 / Math.pow(speedK, 0.30);
     let turnIn = input.turn, pitchIn = input.pitch;
 
     // the wind turns you home when you stray far out to sea
@@ -340,16 +346,26 @@ export class Flight {
     // bank into the turn
     this.roll = damp(this.roll, clamp(this.turnRate / maxTurn, -1, 1) * 0.92, 4.6, dt);
 
-    // ---- speed
-    const wantBoost = input.boost && this.gust > 0.02;
-    this.boosting = damp(this.boosting, wantBoost ? 1 : 0, wantBoost ? 5 : 2.2, dt);
-    let target = CRUISE + (BOOST - CRUISE) * this.boosting;
+    // ---- speed & crisp boost kick
+    const wantBoost = input.boost && this.gust > 0.015;
+    if (wantBoost && !this._wasBoost && this.gust > 0.08) {
+      // Snappy wind-surge impulse when engaging Shift
+      this.boostImpulse = 1.0;
+      this.speed = Math.min(VMAX, this.speed + 6.5);
+    }
+    this._wasBoost = wantBoost;
+    this.boostImpulse = damp(this.boostImpulse, 0, 4.2, dt);
+    this.boosting = damp(this.boosting, wantBoost ? 1 : 0, wantBoost ? 6.5 : 2.6, dt);
+
+    // Canyon & cliffside slipstream bonus: carving close to sheer fjord walls or mountain ridges adds free tailwind!
+    let target = CRUISE + (BOOST - CRUISE) * this.boosting + this.draft * 7.5;
     if (input.brake) target = SLOW;
-    // gravity trades height for speed
-    const grav = -Math.sin(this.pitch) * 17;
-    this.speed += ((target - this.speed) * (input.brake ? 1.3 : 0.55) + grav) * dt;
+    // Gravity trades altitude for exhilarating dive speed (soaring down Mount Wren or the fjord waterfall!)
+    const grav = -Math.sin(this.pitch) * 24.0;
+    const rate = input.brake ? 2.2 : wantBoost ? 1.65 : 0.46;
+    this.speed += ((target - this.speed) * rate + grav) * dt;
     this.speed = clamp(this.speed, VMIN, VMAX);
-    if (wantBoost) this.gust = Math.max(0, this.gust - dt * 0.16);
+    if (wantBoost) this.gust = Math.max(0, this.gust - dt * 0.14);
 
     // ---- move
     this._dir();
@@ -467,13 +483,63 @@ export class Flight {
     }
     this.bump = Math.max(0, this.bump - dt * 2.4);
 
-    // ---- bookkeeping for effects
+    // ---- bookkeeping for effects & island airflow ecology
     this._book(ground, dt);
 
-    // skimming close to anything — or flying through / skimming a cloud — fills the gust meter
-    const near = clamp(1 - (this.agl - 1.0) / 7.0, 0, 1);
-    const cloudCharge = Math.max(this.cloudInside || 0, (this.cloudSkim || 0) * 0.75);
-    if (!wantBoost) this.gust = Math.min(1, this.gust + dt * (0.035 + 0.17 * near * near + 0.14 * cloudCharge));
+    // 1. Canyon & cliffside wall-draft: carving through Hollowmere Sound or hugging mountain cliffs feeds the wind!
+    const rl = Math.hypot(this.fwd.x, this.fwd.z) || 1;
+    const rx = -this.fwd.z / rl, rz = this.fwd.x / rl;
+    let wallDraft = 0;
+    for (const d of [12, 28, 48]) {
+      const hL = T.heightAt(this.pos.x - rx * d, this.pos.z - rz * d);
+      const hR = T.heightAt(this.pos.x + rx * d, this.pos.z + rz * d);
+      const w = d === 12 ? 0.65 : d === 28 ? 0.42 : 0.25;
+      if (hL > this.pos.y + 4) wallDraft += w;
+      if (hR > this.pos.y + 4) wallDraft += w;
+    }
+    // Bonus channel draft anywhere inside Hollowmere Sound canyon walls (below rim altitude)
+    const fj = T.meta?.fjord;
+    if (fj && this.pos.y < 105 && this.pos.z < -420 && this.pos.z > -1520 && this.pos.x < -120 && this.pos.x > -760) {
+      for (let i = 0; i < fj.length - 1; i++) {
+        const a = fj[i], b = fj[i + 1];
+        const dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx * dx + dz * dz;
+        const u = clamp(((this.pos.x - a[0]) * dx + (this.pos.z - a[1]) * dz) / l2, 0, 1);
+        const w = a[2] + (b[2] - a[2]) * u;
+        if (Math.hypot(this.pos.x - a[0] - dx * u, this.pos.z - a[1] - dz * u) < w * 1.25) {
+          wallDraft = Math.max(wallDraft, 0.85 * clamp(1 - this.pos.y / 115, 0.25, 1));
+          break;
+        }
+      }
+    }
+    // 2. Mountain ridge updraft: flying near Mount Wren's slopes (>115 m) gives gentle ridge lift & gust refill
+    const ridgeDraft = ground > 115 && this.agl < 46 ? clamp(1 - this.agl / 46, 0, 1) * 0.55 : 0;
+    if (ridgeDraft > 0.05 && this.pitch > -0.25 && !input.brake) {
+      this.pos.y += ridgeDraft * 2.2 * dt; // subtle thermal cushion makes climbing the peak effortless
+    }
+    this.draft = damp(this.draft, clamp(Math.max(wallDraft * 0.65, ridgeDraft), 0, 1), 3.2, dt);
+
+    // 3. Waterfall plunge surge: flying straight through the 113 m fjord waterfall refills gust & bursts forward!
+    this.waterfallBurst = 0;
+    if (this._fallCd > 0) this._fallCd -= dt;
+    if (this.river && this.river.fall && this._fallCd <= 0) {
+      const fb = this.river.fall.base, ft = this.river.fall.top;
+      const midX = (fb.x + ft.x) * 0.5, midZ = (fb.z + ft.z) * 0.5;
+      const dXZ = Math.hypot(this.pos.x - midX, this.pos.z - midZ);
+      if (dXZ < 26 && this.pos.y >= -1 && this.pos.y <= ft.y + 12) {
+        this._fallCd = 3.2;
+        this.waterfallBurst = 1.0;
+        this.gust = Math.min(1, this.gust + 0.55);
+        this.speed = Math.min(VMAX, this.speed + 11.0);
+        this.boostImpulse = Math.max(this.boostImpulse, 0.9);
+      }
+    }
+
+    // Skimming ground/water, carving canyon cliffs, riding mountain ridges, or piercing clouds all recharge the gust!
+    const near = clamp(1 - (this.agl - 1.0) / 8.5, 0, 1);
+    const cloudCharge = Math.max(this.cloudInside || 0, (this.cloudSkim || 0) * 0.8);
+    const activeRecharge = 0.20 * near * near + 0.16 * cloudCharge + 0.22 * this.draft;
+    this.charging = damp(this.charging, !wantBoost && activeRecharge > 0.045 && this.gust < 0.99 ? clamp(activeRecharge * 3.5, 0, 1) : 0, 5.0, dt);
+    if (!wantBoost) this.gust = Math.min(1, this.gust + dt * (0.055 + activeRecharge));
   }
 }
 

@@ -23,6 +23,11 @@ export class Pipeline {
     this.renderer = renderer;
     this.reversed = renderer.capabilities.reversedDepthBuffer === true;
     this.scale = 1;
+    this.quality = 'balanced';
+    this.sceneSamples = 2;
+    this.compSamples = 0;
+    this.bloomLevels = 5;
+    this._rtKey = '';
     this.quad = new THREE.Mesh(tri, null);
     this.quad.frustumCulled = false;
     this.quadScene = new THREE.Scene();
@@ -65,6 +70,7 @@ export class Pipeline {
       uInvViewProj: { value: this.invViewProj },
       uPrevViewProj: { value: this.prevViewProj },
       uStrength: { value: 0 },
+      uBlurTaps: { value: 7 },
       uRes: { value: this.size },
       uTime: U.uTime,
     });
@@ -83,7 +89,7 @@ export class Pipeline {
     this.downMat = pass(DOWN_FRAG, { tColor: { value: null }, uTexel: { value: new THREE.Vector2() }, uFirst: { value: 0 } });
     this.upMat = pass(UP_FRAG, { tColor: { value: null }, tAdd: { value: null }, uTexel: { value: new THREE.Vector2() }, uRadius: { value: 1 } });
     this.raysMat = pass(RAYS_FRAG, {
-      tColor: { value: null }, tDepth: depthU, uSun: { value: new THREE.Vector3() }, uAspect: { value: 1 }, uFar: { value: this.reversed ? 0 : 1 }, uTime: U.uTime,
+      tColor: { value: null }, tDepth: depthU, uSun: { value: new THREE.Vector3() }, uAspect: { value: 1 }, uFar: { value: this.reversed ? 0 : 1 }, uRaySteps: { value: 14 }, uTime: U.uTime,
     });
     const { tColor: tRayColor, ...raySettings } = this.raysMat.uniforms;
     this.packedUpMat = pass(PACKED_UP_FRAG, { ...this.upMat.uniforms, ...raySettings, tRayColor });
@@ -91,35 +97,54 @@ export class Pipeline {
       tColor: { value: null }, tBloom: { value: null }, tRays: { value: null },
       uExposure: { value: 1 }, uBloom: { value: 0.08 }, uDistort: { value: 0.1 }, uFringe: { value: 0.002 }, uVignette: { value: 0.3 },
       uRays: { value: 0.5 }, uSunColor: U.uSunColor, uSat: { value: 1.1 }, uContrast: { value: 1.05 }, uRes: { value: this.size }, uTime: U.uTime,
-      uSpeed: { value: 0 }, uFade: { value: 1 },
+      uSpeed: { value: 0 }, uFade: { value: 1 }, uFxaa: { value: 1 },
       // in a local cloud, and the mist it leaves on the lens (world/cloudvolume.js)
       uCloudInside: { value: 0 }, uCloudLens: { value: 0 },
     });
     this.fade = 1;
   }
 
+  setQuality(tier = 'balanced') {
+    const cfg = {
+      low:      { scene: 2, comp: 0, bloom: 4, blur: 5,  rays: 10 },
+      balanced: { scene: 2, comp: 0, bloom: 5, blur: 7,  rays: 14 },
+      high:     { scene: 4, comp: 2, bloom: 6, blur: 11, rays: 22 },
+    }[tier] || { scene: 2, comp: 0, bloom: 5, blur: 7, rays: 14 };
+    this.quality = tier;
+    this.sceneSamples = cfg.scene;
+    this.compSamples = cfg.comp;
+    this.bloomLevels = cfg.bloom;
+    this.blurMat.uniforms.uBlurTaps.value = cfg.blur;
+    this.raysMat.uniforms.uRaySteps.value = cfg.rays;
+    this.packedUpMat.uniforms.uRaySteps.value = cfg.rays;
+    this.finalMat.uniforms.uFxaa.value = cfg.comp === 0 ? 1 : 0;
+    this._rtKey = '';
+  }
+
   setSize(w, h, pixelRatio) {
     const W = Math.max(8, Math.round(w * pixelRatio * this.scale));
     const H = Math.max(8, Math.round(h * pixelRatio * this.scale));
-    if (W === this.size.x && H === this.size.y) return;
+    const key = `${W}x${H}:${this.sceneSamples}:${this.compSamples}:${this.bloomLevels}`;
+    if (key === this._rtKey) return;
+    this._rtKey = key;
     this.size.set(W, H);
     this.dispose();
     const depth = new THREE.DepthTexture(W, H, THREE.FloatType);
     depth.format = THREE.DepthFormat;
     this.sceneRT = new THREE.WebGLRenderTarget(W, H, {
-      type: THREE.HalfFloatType, format: THREE.RGBAFormat, samples: 4, depthBuffer: true, depthTexture: depth,
+      type: THREE.HalfFloatType, format: THREE.RGBAFormat, samples: this.sceneSamples, depthBuffer: true, depthTexture: depth,
       minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false,
     });
-    // second target: blurred world + sharp rider/particles (own depth buffer for the rider's self-occlusion)
+    // second target: blurred world + sharp rider/particles (compSamples=0 cuts MSAA bandwidth in half; FXAA softens rider edges)
     this.compRT = new THREE.WebGLRenderTarget(W, H, {
-      type: THREE.HalfFloatType, format: THREE.RGBAFormat, samples: 4, depthBuffer: true,
+      type: THREE.HalfFloatType, format: THREE.RGBAFormat, samples: this.compSamples, depthBuffer: true,
       // Rider and particles use depth during this pass. Only its colour is sampled afterwards.
       resolveDepthBuffer: false, storeMultisampledDepthBuffer: false,
       minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false,
     });
     this.bloom = [];
     let bw = W >> 1, bh = H >> 1;
-    for (let i = 0; i < 7 && bw > 4 && bh > 4; i++) {
+    for (let i = 0; i < this.bloomLevels && bw > 4 && bh > 4; i++) {
       this.bloom.push(new THREE.WebGLRenderTarget(bw, bh, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }));
       bw >>= 1; bh >>= 1;
     }
@@ -187,8 +212,9 @@ export class Pipeline {
     sun.copy(U.uSunDir.value).multiplyScalar(1e5).add(camera.position).project(camera);
     const camDir = camera.getWorldDirection(this._cd || (this._cd = new THREE.Vector3()));
     const facing = camDir.dot(U.uSunDir.value);
+    const rayGate = p.rays > 0.01 ? Math.max(0, (facing - 0.15) / 0.85) : 0;
     this.raysMat.uniforms.tColor.value = this.compRT.texture;
-    this.raysMat.uniforms.uSun.value.set(sun.x * 0.5 + 0.5, sun.y * 0.5 + 0.5, Math.max(0, (facing - 0.15) / 0.85));
+    this.raysMat.uniforms.uSun.value.set(sun.x * 0.5 + 0.5, sun.y * 0.5 + 0.5, rayGate);
     this.raysMat.uniforms.uAspect.value = this.size.x / this.size.y;
 
     // 4. bloom
@@ -247,6 +273,7 @@ uniform vec2 uCloudTexel;      // 1 / size of that target
 uniform mat4 uInvViewProj;
 uniform mat4 uPrevViewProj;
 uniform float uStrength;
+uniform float uBlurTaps;
 uniform vec2 uRes;
 uniform float uTime;
 float ign(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
@@ -257,7 +284,7 @@ void main(){
   float z = texture(tDepth, vUv).r;
   gl_FragDepth = z;
   vec3 scene = c0.rgb;
-  if (uStrength > 0.0){
+  if (uStrength > 0.001){
     vec4 clip = vec4(vUv * 2.0 - 1.0, z * 2.0 - 1.0, 1.0);
     #ifdef REVERSED
     clip.z = z;
@@ -272,13 +299,15 @@ void main(){
     float len = length(vel * uRes);
     float maxLen = 0.085 * uRes.y;
     if (len > maxLen) vel *= maxLen / len;
-    if (len >= 0.6){
-      const int TAPS = 13;
+    if (len >= 0.75){
+      int taps = int(uBlurTaps);
+      float denom = max(uBlurTaps - 1.0, 1.0);
       float j = ign(gl_FragCoord.xy + fract(uTime) * 61.0) - 0.5;
       vec3 acc = vec3(0.0);
       float wsum = 0.0;
-      for (int i = 0; i < TAPS; i++){
-        float t = (float(i) + j) / float(TAPS - 1) - 0.5;
+      for (int i = 0; i < 13; i++){
+        if (i >= taps) break;
+        float t = (float(i) + j) / denom - 0.5;
         vec2 uv = vUv + vel * t;
         vec3 s = safe(texture(tColor, clamp(uv, 0.001, 0.999)).rgb);
         // highlights streak further (keeps sparkles on water and petals lively)
@@ -288,13 +317,14 @@ void main(){
       scene = acc / wsum;
     }
   }
-  // the local clouds go over the (blurred) world. They are premultiplied: where they cover, they
-  // replace the scene. The blur stays a property of the world; the clouds are soft and keep still.
-  // They come from a coarser target: four taps round each pixel keep its grid out of the picture.
-  vec4 cl = uCloudOn * 0.25 * (
-    texture(tCloud, vUv + uCloudTexel * vec2( 0.5,  0.5)) + texture(tCloud, vUv + uCloudTexel * vec2(-0.5,  0.5)) +
-    texture(tCloud, vUv + uCloudTexel * vec2( 0.5, -0.5)) + texture(tCloud, vUv + uCloudTexel * vec2(-0.5, -0.5)));
-  gl_FragColor = vec4(cl.rgb * uCloudGain + scene * (1.0 - cl.a), 1.0);
+  // Only sample the legacy cloud-volume target when it is actually active (saves 4 full-screen taps in stylized mode!)
+  if (uCloudOn > 0.001) {
+    vec4 cl = uCloudOn * 0.25 * (
+      texture(tCloud, vUv + uCloudTexel * vec2( 0.5,  0.5)) + texture(tCloud, vUv + uCloudTexel * vec2(-0.5,  0.5)) +
+      texture(tCloud, vUv + uCloudTexel * vec2( 0.5, -0.5)) + texture(tCloud, vUv + uCloudTexel * vec2(-0.5, -0.5)));
+    scene = cl.rgb * uCloudGain + scene * (1.0 - cl.a);
+  }
+  gl_FragColor = vec4(scene, 1.0);
 }
 `;
 
@@ -316,23 +346,27 @@ vec3 pre(vec3 c){
   return c * (soft / max(l, 1e-4)) + c * 0.04;
 }
 void main(){
-  // 13-tap filter (Jimenez, Call of Duty: Advanced Warfare)
   vec2 t = uTexel;
-  vec3 a = pre(texture(tColor, vUv + t * vec2(-2.0,  2.0)).rgb);
-  vec3 b = pre(texture(tColor, vUv + t * vec2( 0.0,  2.0)).rgb);
-  vec3 c = pre(texture(tColor, vUv + t * vec2( 2.0,  2.0)).rgb);
-  vec3 d = pre(texture(tColor, vUv + t * vec2(-2.0,  0.0)).rgb);
-  vec3 e = pre(texture(tColor, vUv).rgb);
-  vec3 f = pre(texture(tColor, vUv + t * vec2( 2.0,  0.0)).rgb);
-  vec3 g = pre(texture(tColor, vUv + t * vec2(-2.0, -2.0)).rgb);
-  vec3 h = pre(texture(tColor, vUv + t * vec2( 0.0, -2.0)).rgb);
-  vec3 i = pre(texture(tColor, vUv + t * vec2( 2.0, -2.0)).rgb);
-  vec3 j = pre(texture(tColor, vUv + t * vec2(-1.0,  1.0)).rgb);
-  vec3 k = pre(texture(tColor, vUv + t * vec2( 1.0,  1.0)).rgb);
-  vec3 l = pre(texture(tColor, vUv + t * vec2(-1.0, -1.0)).rgb);
-  vec3 m = pre(texture(tColor, vUv + t * vec2( 1.0, -1.0)).rgb);
-  vec3 o = e * 0.125 + (a + c + g + i) * 0.03125 + (b + d + f + h) * 0.0625 + (j + k + l + m) * 0.125;
-  gl_FragColor = vec4(o, 1.0);
+  if (uFirst > 0.5) {
+    // 9-tap anti-firefly first downsample (31% fewer taps than 13-tap, zero visible shimmer)
+    vec3 e = pre(texture(tColor, vUv).rgb);
+    vec3 a = pre(texture(tColor, vUv + t * vec2(-1.5,  1.5)).rgb);
+    vec3 c = pre(texture(tColor, vUv + t * vec2( 1.5,  1.5)).rgb);
+    vec3 g = pre(texture(tColor, vUv + t * vec2(-1.5, -1.5)).rgb);
+    vec3 i = pre(texture(tColor, vUv + t * vec2( 1.5, -1.5)).rgb);
+    vec3 j = pre(texture(tColor, vUv + t * vec2(-0.75,  0.75)).rgb);
+    vec3 k = pre(texture(tColor, vUv + t * vec2( 0.75,  0.75)).rgb);
+    vec3 l = pre(texture(tColor, vUv + t * vec2(-0.75, -0.75)).rgb);
+    vec3 m = pre(texture(tColor, vUv + t * vec2( 0.75, -0.75)).rgb);
+    vec3 o = e * 0.20 + (a + c + g + i) * 0.075 + (j + k + l + m) * 0.125;
+    gl_FragColor = vec4(o, 1.0);
+  } else {
+    // Fast 5-tap Dual Kawase downsample for deeper bloom mips (62% fewer taps!)
+    vec3 e = texture(tColor, vUv).rgb * 0.5;
+    e += (texture(tColor, vUv + t * vec2(-1.0,  1.0)).rgb + texture(tColor, vUv + t * vec2( 1.0,  1.0)).rgb +
+          texture(tColor, vUv + t * vec2(-1.0, -1.0)).rgb + texture(tColor, vUv + t * vec2( 1.0, -1.0)).rgb) * 0.125;
+    gl_FragColor = vec4(e, 1.0);
+  }
 }
 `;
 
@@ -356,31 +390,37 @@ uniform sampler2D tDepth;
 uniform vec3 uSun;       // uv.xy, facing
 uniform float uAspect;
 uniform float uFar;
+uniform float uRaySteps;
 uniform float uTime;
 float ign(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 float sunShafts(sampler2D sceneColor){
-  if (uSun.z <= 0.0) return 0.0;
+  if (uSun.z <= 0.001) return 0.0;
   vec2 d = uSun.xy - vUv;
   vec2 da = d; da.x *= uAspect;
   float dist = length(da);
-  const int N = 28;
-  vec2 stepv = d / float(N) * 0.85;
+  int steps = int(uRaySteps);
+  float fSteps = max(uRaySteps, 1.0);
+  vec2 stepv = d / fSteps * 0.85;
   float j = ign(gl_FragCoord.xy + fract(uTime * 0.37) * 37.0);
   vec2 uv = vUv + stepv * j;
   float acc = 0.0;
   float decay = 1.0;
-  for (int i = 0; i < N; i++){
+  float decayStep = pow(0.955, 28.0 / fSteps);
+  for (int i = 0; i < 28; i++){
+    if (i >= steps) break;
     vec2 q = clamp(uv, 0.0, 1.0);
     float z = texture(tDepth, q).r;
     // only unobstructed sky feeds the shafts
     float sky = step(abs(z - uFar), 1e-6);
-    vec3 c = texture(sceneColor, q).rgb;
-    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    acc += sky * min(l, 6.0) * decay;
-    decay *= 0.955;
+    if (sky > 0.5) {
+      vec3 c = texture(sceneColor, q).rgb;
+      float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      acc += min(l, 6.0) * decay;
+    }
+    decay *= decayStep;
     uv += stepv;
   }
-  acc /= float(N);
+  acc /= fSteps;
   float fall = exp(-dist * 1.6);
   return acc * fall * uSun.z;
 }
@@ -413,7 +453,7 @@ varying vec2 vUv;
 uniform sampler2D tColor;
 uniform sampler2D tBloom;
 uniform sampler2D tRays;
-uniform float uExposure, uBloom, uDistort, uFringe, uVignette, uRays, uSat, uContrast, uSpeed, uFade;
+uniform float uExposure, uBloom, uDistort, uFringe, uVignette, uRays, uSat, uContrast, uSpeed, uFade, uFxaa;
 uniform vec3 uSunColor;
 uniform vec2 uRes;
 uniform float uTime;
@@ -462,6 +502,28 @@ void main(){
   col.r = texture(tColor, lens(vUv + dir, k)).r;
   col.g = texture(tColor, uv).g;
   col.b = texture(tColor, lens(vUv - dir, k)).b;
+  if (uFxaa > 0.5) {
+    // Lightweight edge-aware AA on high-contrast silhouettes (keeps rider crisp when compRT MSAA=0)
+    vec2 px = 1.0 / uRes;
+    vec3 cNW = texture(tColor, uv + vec2(-px.x, -px.y)).rgb;
+    vec3 cNE = texture(tColor, uv + vec2( px.x, -px.y)).rgb;
+    vec3 cSW = texture(tColor, uv + vec2(-px.x,  px.y)).rgb;
+    vec3 cSE = texture(tColor, uv + vec2( px.x,  px.y)).rgb;
+    const vec3 LUMA = vec3(0.299, 0.587, 0.114);
+    float lM = dot(col, LUMA), lNW = dot(cNW, LUMA), lNE = dot(cNE, LUMA), lSW = dot(cSW, LUMA), lSE = dot(cSE, LUMA);
+    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+    float contrast = lMax - lMin;
+    if (contrast > max(0.06, lMax * 0.14)) {
+      vec2 edgeDir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+      float dScale = max((lNW + lNE + lSW + lSE) * 0.0625, 1.0 / 128.0);
+      float invMin = 1.0 / (min(abs(edgeDir.x), abs(edgeDir.y)) + dScale);
+      edgeDir = clamp(edgeDir * invMin, vec2(-2.5), vec2(2.5)) * px;
+      vec3 aa = 0.5 * (texture(tColor, uv + edgeDir * 0.35).rgb + texture(tColor, uv - edgeDir * 0.35).rgb);
+      float lAA = dot(aa, LUMA);
+      if (lAA >= lMin && lAA <= lMax) col = mix(col, aa, 0.72);
+    }
+  }
   if (any(isnan(col)) || any(isinf(col))) col = vec3(0.0);
   vec4 bloom = texture(tBloom, uv);
   col += bloom.rgb * uBloom;

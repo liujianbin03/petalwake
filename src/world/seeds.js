@@ -151,18 +151,28 @@ export class Seeds {
     }
   }
 
-  /** @returns the seed just collected, or null. */
-  update(dt, pos) {
+  /** @returns the seed just collected, or null. Uses swept segment check + speed-scaled pickup radius so high-speed canyon runs never miss! */
+  update(dt, pos, prevPos = null, speed = 42) {
     let hit = null, dirty = false;
     const arr = this.aSeed.array;
+    const rad = Math.min(9.6, 6.6 + Math.max(0, speed - 42) * 0.045);
+    const rad2 = rad * rad;
+    const ax = prevPos ? prevPos.x : pos.x, ay = prevPos ? prevPos.y : pos.y, az = prevPos ? prevPos.z : pos.z;
+    const vx = pos.x - ax, vy = pos.y - ay, vz = pos.z - az;
+    const v2 = vx * vx + vy * vy + vz * vz;
     for (let i = 0; i < this.items.length; i++) {
       const s = this.items[i];
       if (s.got) {
         if (arr[i * 4 + 3] > 0) { arr[i * 4 + 3] = Math.max(0, arr[i * 4 + 3] - dt * 4); dirty = true; }
         continue;
       }
-      const dx = s.x - pos.x, dy = s.y - pos.y, dz = s.z - pos.z;
-      if (dx * dx + dy * dy + dz * dz < 5.5 * 5.5) { s.got = true; this.count++; hit = s; dirty = true; }
+      let px = pos.x, py = pos.y, pz = pos.z;
+      if (v2 > 1e-4) {
+        const u = Math.max(0, Math.min(1, ((s.x - ax) * vx + (s.y - ay) * vy + (s.z - az) * vz) / v2));
+        px = ax + vx * u; py = ay + vy * u; pz = az + vz * u;
+      }
+      const dx = s.x - px, dy = s.y - py, dz = s.z - pz;
+      if (dx * dx + dy * dy + dz * dz < rad2) { s.got = true; this.count++; hit = s; dirty = true; }
     }
     if (dirty) this.aSeed.needsUpdate = true;
     return hit;

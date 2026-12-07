@@ -495,30 +495,59 @@ void main(){
   vec4 nzB = ntexA(P.xz * 9.0);     // ~2 m features
   vec4 nzC = ntexA(P.xz * 34.0);    // ~0.5 m features
   float slope = 1.0 - N.y;
-  float rockW = smoothstep(0.235, 0.39, slope + (nzA.r - 0.5) * 0.17 + (nzB.g - 0.5) * 0.10 + (nzC.b - 0.5) * 0.05 + cliffy * 0.10 * smoothstep(0.08, 0.2, slope));
+  float mtnAlt = smoothstep(55.0, 200.0, P.y);
+  float alpineK = smoothstep(215.0, 370.0, P.y + (nzA.b - 0.5) * 48.0);
+  // Crisp natural rock outcrops on steeper walls, fjord canyons, and high mountain ridges.
+  // Aggressive cliffy continuity keeps sheer fjord canyon walls & sea-cliff bases cohesive rock (zero stray lime-green grass patches mid-cliff or at waterlines).
+  float canyonWall = smoothstep(0.18, 0.56, cliffy);
+  float lowCliffFoot = canyonWall * smoothstep(26.0, 4.0, P.y) * 0.34;
+  float canyonBias = canyonWall * smoothstep(0.015, 0.11, slope) * 0.42 + lowCliffFoot;
+  float rockW = smoothstep(0.21, 0.35, slope + (nzA.r - 0.5) * 0.12 + (nzB.g - 0.5) * 0.07 + (nzC.b - 0.5) * 0.03 + canyonBias + alpineK * 0.10);
   float lowW = smoothstep(3.7, 2.1, P.y + (nzA.g - 0.5) * 1.4);
   float sandW = lowW * (1.0 - smoothstep(0.25, 0.6, cliffy));
   float pebW = lowW * smoothstep(0.25, 0.6, cliffy);
-  float screeW = smoothstep(240.0, 310.0, P.y + (nzA.b - 0.5) * 70.0) * 0.85;
+  // High-altitude scree only gathers on steeper upper slopes & windswept summit basins, leaving lush alpine tundra on gentler pockets
+  float screeW = smoothstep(260.0, 375.0, P.y + (nzA.b - 0.5) * 62.0) * smoothstep(0.09, 0.26, slope + alpineK * 0.14) * 0.76;
   float nearK = 1.0 - smoothstep(uGrassFade.x, uGrassFade.y, dist);
 
-  // ---- meadow floor
-  vec2 gUV = P.xz / 2.3;
-  Mat mg = samp(L_GROUND, gUV, dPx.xz / 2.3, dPy.xz / 2.3);
-  Mat mg2 = sampS(L_GROUND, P.xz / 9.7 + 0.37, dPx.xz / 9.7, dPy.xz / 9.7);
+  // ---- meadow floor (skip high-freq detail textureGrad fetches beyond 260 m where mips converge to mean)
+  vec3 gDetail = vec3(1.0);
+  float mgH = 0.5;
+  vec2 mgN = vec2(0.0);
+  if (dist < 260.0) {
+    vec2 gUV = P.xz / 2.3;
+    Mat mg = samp(L_GROUND, gUV, dPx.xz / 2.3, dPy.xz / 2.3);
+    Mat mg2 = sampS(L_GROUND, P.xz / 9.7 + 0.37, dPx.xz / 9.7, dPy.xz / 9.7);
+    gDetail = mix(mg.c / uMean[3], mg2.c / uMean[3], 0.45);
+    mgH = mg.h;
+    mgN = mg.n;
+  }
   vec3 tint = meadowTint(P.xz, wet);
-  vec3 gDetail = mix(mg.c / uMean[3], mg2.c / uMean[3], 0.45);
-  // close up we look between the blades at shaded thatch; far away this stands in for the whole sward
-  // grass clinging to steep ground and ledges is short, wind-burnt and darker
+  // Mountain & canyon-rim ecology: rich painterly bands from sunlit emerald foothills to deep pine forest belt & sage alpine tundra
   float steepK = max(smoothstep(0.06, 0.24, slope), smoothstep(0.25, 0.8, cliffy) * 0.85);
-  tint = mix(tint, vec3(0.135, 0.170, 0.060), steepK * 0.7);
-  vec3 swardFar = tint * 1.22 + vec3(0.010, 0.026, 0.0);
-  vec3 swardNear = tint * 0.62 * gDetail;
-  // seen from afar the sward is tussocks, hollows and wind-combed patches, not a flat wash
-  float mott = ntexA(P.xz * 0.55).r * 0.5 + nzA.b * 0.3 + nzB.a * 0.2;
-  swardFar *= 0.70 + 0.62 * mott;
-  swardFar = mix(swardFar, swardFar * vec3(1.18, 1.10, 0.72), smoothstep(0.55, 0.85, ntex(P.xz * 0.12 + 7.0).g) * 0.5);
-  vec3 meadow = mix(swardFar * mix(vec3(1.0), gDetail, 0.35), swardNear, nearK);
+  float beltNoise = ntexA(P.xz * 0.26 + 3.4).r * 0.55 + nzA.r * 0.45;
+  float forestBelt = smoothstep(38.0, 105.0, P.y) * (1.0 - smoothstep(195.0, 290.0, P.y + (beltNoise - 0.5) * 55.0));
+  vec3 sunlitTurf = vec3(0.255, 0.355, 0.092);
+  vec3 deepPineTurf = vec3(0.095, 0.225, 0.082);
+  vec3 mtnTurf = mix(deepPineTurf, sunlitTurf, smoothstep(0.26, 0.76, beltNoise * 0.65 + nzB.a * 0.35));
+  // Richer forest-floor moss tone along mountain flanks & canyon rims so 3D groves feel organically rooted
+  mtnTurf = mix(mtnTurf, vec3(0.088, 0.195, 0.075), forestBelt * smoothstep(0.35, 0.72, 1.0 - beltNoise) * 0.48);
+  // Gentle alpine heather & golden tussock patches on high mountain shoulders (200m+)
+  float heatherMask = smoothstep(0.55, 0.83, ntexA(P.xz * 0.24 + 5.2).b) * smoothstep(185.0, 325.0, P.y) * (1.0 - smoothstep(0.22, 0.36, slope));
+  vec3 alpineCol = mix(vec3(0.185, 0.285, 0.105), vec3(0.35, 0.255, 0.33), heatherMask * 0.55);
+  tint = mix(tint, mtnTurf, mtnAlt * 0.66);
+  tint = mix(tint, alpineCol, alpineK * 0.58);
+  tint = mix(tint, vec3(0.115, 0.195, 0.072), steepK * 0.58);
+  vec3 swardFar = tint * 1.22 + vec3(0.008, 0.025, 0.005);
+  vec3 swardNear = tint * 0.66 * gDetail;
+  // Painterly multi-scale turf mottling & broad brush-stroke sweeps so mountain slopes read hand-painted
+  float mott = ntexA(P.xz * 0.48).r * 0.46 + nzA.b * 0.30 + nzB.a * 0.24;
+  swardFar *= 0.72 + 0.56 * mott;
+  swardFar = mix(swardFar, swardFar * vec3(1.18, 1.10, 0.76), smoothstep(0.52, 0.82, ntex(P.xz * 0.11 + 7.0).g) * 0.48);
+  // Subtle warm bedrock peeking through steeper grassy ribs on the mountain
+  float ribRock = smoothstep(0.15, 0.29, slope) * mtnAlt * smoothstep(0.40, 0.76, nzA.g);
+  swardFar = mix(swardFar, vec3(0.38, 0.35, 0.29), ribRock * 0.38);
+  vec3 meadow = mix(swardFar * mix(vec3(1.0), gDetail, 0.45), swardNear, nearK);
   // far-field flowers: confetti that resolves into a wash of colour
   float speck = smoothstep(0.42, 0.62, nzB.b * 0.65 + nzC.a * 0.35);
   // head-on you see the grass between the flowers; at a glancing angle the heads close ranks
@@ -532,13 +561,19 @@ void main(){
   tintAmt *= 1.0 - town.a;
   vec3 fcol = texture(uTintTex, uv).rgb;
   meadow = mix(meadow, fcol, saturate(tintAmt));
-  Mat m; m.c = meadow; m.h = mg.h; m.n = mg.n * 0.6 * nearK; m.r = 0.92;
+  Mat m; m.c = meadow; m.h = mgH; m.n = mgN * 0.6 * nearK; m.r = 0.92;
 
-  // ---- scree on the high slopes
+  // ---- warm alpine scree & weathered mountain gravel (never flat cement-grey paste)
   if (screeW > 0.002){
-    Mat ms = sampS(L_SCREE, P.xz / 3.4, dPx.xz / 3.4, dPy.xz / 3.4);
-    ms.c *= vec3(0.80, 0.78, 0.76);
-    m = mixMat(m, ms, hblend(screeW, m.h, ms.h, 1.2));
+    Mat ms = sampS(L_SCREE, P.xz / 3.8, dPx.xz / 3.8, dPy.xz / 3.8);
+    Mat msFar = sampS(L_ROCK, P.xz / 14.0, dPx.xz / 14.0, dPy.xz / 14.0);
+    float farMix = smoothstep(45.0, 280.0, dist);
+    vec3 warmGravel = mix(ms.c, msFar.c, farMix * 0.55) * vec3(0.76, 0.70, 0.60);
+    warmGravel *= mix(vec3(0.84, 0.88, 0.96), vec3(1.15, 1.04, 0.88), nzA.r);
+    float tussock = smoothstep(0.44, 0.72, nzB.g * 0.6 + nzA.a * 0.4) * smoothstep(0.28, 0.08, slope);
+    ms.c = mix(warmGravel, vec3(0.18, 0.28, 0.10) * (0.75 + 0.5 * ms.h), tussock * 0.65);
+    ms.n = mix(ms.n, msFar.n, farMix * 0.45) * 1.25;
+    m = mixMat(m, ms, hblend(screeW, m.h, ms.h, 1.05));
   }
   // ---- beach
   float wetLine = smoothstep(1.05, 0.12, P.y);
@@ -557,7 +592,7 @@ void main(){
     m = mixMat(m, ms, hblend(pebW, m.h, ms.h, 1.0));
   }
 
-  // ---- rock: stratified cliff on the walls, fractured stone where it lies flatter
+  // ---- rock: sculpted stratified canyon & coastal cliffs + warm alpine limestone ridges
   vec3 Nw;
   {
     // meadow / beach normal in world space (top projection)
@@ -567,66 +602,122 @@ void main(){
   float rockAmt = 0.0;
   if (rockW > 0.002){
     vec3 b = pow(abs(N), vec3(5.0)); b /= (b.x + b.y + b.z);
-    // bedding dips gently east and wanders, matching the ledges cut into the heightfield
-    float bed = P.y - P.x * 0.022 + (nzA.a - 0.5) * 3.0;
-    const float S1 = 7.5, S2 = 26.0, S3 = 6.0;
-    // every bed slides along the wall by its own amount, so the tile's seams never stack up the
-    // face (the strata stay level: only the position along the wall shifts)
-    float slide = (ntex(vec2(bed * 0.61, 3.3)).r - 0.5) * 11.0 + (ntex(vec2(bed * 2.7, 11.3)).g - 0.5) * 3.0;
+    // Geological bedding dips gently east and undulates organically across canyon & mountain faces
+    float bed = P.y - P.x * 0.024 + (nzA.a - 0.5) * 3.6 + (ntex(P.xz * 0.06).r - 0.5) * 6.0;
+    const float S1 = 7.5, S2 = 28.0, S3 = 6.2;
+    float slide = (ntex(vec2(bed * 0.58, 3.3)).r - 0.5) * 12.0 + (ntex(vec2(bed * 2.5, 11.3)).g - 0.5) * 3.2;
     vec2 uvx = vec2(P.z + slide, bed), uvz = vec2(P.x + slide, bed);
-    vec2 dxx = vec2(dPx.z, dPx.y - dPx.x * 0.022), dyx = vec2(dPy.z, dPy.y - dPy.x * 0.022);
-    vec2 dxz = vec2(dPx.x, dPx.y - dPx.x * 0.022), dyz = vec2(dPy.x, dPy.y - dPy.x * 0.022);
-    float farK = smoothstep(30.0, 220.0, dist);
-    // stratigraphy: thick units of thin-bedded dark shale alternate with massive pale sandstone
-    float lateral = ntex(P.xz * 0.045 + 3.0).g;
-    float unitN = ntex(vec2(bed * 0.42 + 11.0, 5.5 + lateral * 3.0)).g + (nzB.r - 0.5) * 0.10;
-    float unit = smoothstep(0.44, 0.56, unitN);
-    Mat cx = samp(L_CLIFF, uvx / S1, dxx / S1, dyx / S1);
-    Mat cz = samp(L_CLIFF, uvz / S1, dxz / S1, dyz / S1);
-    Mat cx2 = samp(L_CLIFF, uvx / S2 + 0.31, dxx / S2, dyx / S2);
-    Mat cz2 = samp(L_CLIFF, uvz / S2 + 0.31, dxz / S2, dyz / S2);
-    cx = mixMat(cx, cx2, 0.35 + 0.45 * farK);
-    cz = mixMat(cz, cz2, 0.35 + 0.45 * farK);
-    Mat sx = sampS(L_ROCK, uvx / S3, dxx / S3, dyx / S3);
-    Mat sz = sampS(L_ROCK, uvz / S3, dxz / S3, dyz / S3);
-    Mat ry = sampS(L_ROCK, P.xz / 5.2, dPx.xz / 5.2, dPy.xz / 5.2);
-    float wsum = max(b.x + b.z, 1e-4);
-    // shale: dark, finely layered
-    vec3 shaleC = (cx.c * b.x + cz.c * b.z) / wsum;
-    shaleC = mix(vec3(dot(shaleC, vec3(0.333))), shaleC, 0.7) * 1.42;
-    float shaleH = (cx.h * b.x + cz.h * b.z) / wsum;
-    vec2 shaleNx = cx.n, shaleNz = cz.n;
-    // sandstone: paler, blocky, stained warm
-    vec3 sandC = (sx.c * b.x + sz.c * b.z) / wsum * vec3(0.56, 0.50, 0.42);
-    float sandH = (sx.h * b.x + sz.h * b.z) / wsum;
-    // thin partings inside the sandstone so it still reads as bedded
-    float parting = smoothstep(0.80, 0.92, ntex(vec2(bed * 4.3, 23.0)).b);
-    sandC *= 1.0 - 0.45 * parting;
-    vec3 wallC = mix(shaleC, sandC, unit);
-    float wallH = mix(shaleH, sandH, unit);
-    float wallR = mix(0.62, 0.86, unit);
-    vec2 wnx = mix(shaleNx * 1.6, sx.n * 1.3, unit), wnz = mix(shaleNz * 1.6, sz.n * 1.3, unit);
-    // slow variation: bed-to-bed tone, lichen-grey and rust blotches, rain streaks
-    float bandC = ntex(vec2(bed * 3.3 + 7.0, 17.0)).b;
-    vec4 blotch = ntex(vec2(P.x + P.z, P.y * 1.6) * 0.21 + 9.0);
-    wallC *= (0.86 + 0.28 * bandC) * mix(vec3(0.82, 0.85, 0.90), vec3(1.16, 1.06, 0.94), blotch.r);
-    float streak = ntex(vec2((P.x + P.z) * 1.9, P.y * 0.11)).a;
-    wallC *= mix(0.70, 1.06, smoothstep(0.25, 0.7, streak));
-    // the lip of each bed catches light, the underside is in shadow: fake bevel from the bedding height
-    wallC *= 0.80 + 0.40 * wallH;
+    vec2 dxx = vec2(dPx.z, dPx.y - dPx.x * 0.024), dyx = vec2(dPy.z, dPy.y - dPy.x * 0.024);
+    vec2 dxz = vec2(dPx.x, dPx.y - dPx.x * 0.024), dyz = vec2(dPy.x, dPy.y - dPy.x * 0.024);
+    float farK = smoothstep(32.0, 240.0, dist);
+    float sheerWall = smoothstep(0.42, 0.78, slope); // canyon / fjord & sea-cliff walls
 
-    vec3 topC = ry.c * vec3(0.50, 0.48, 0.45);
+    // Geological formation bands: warm coastal sandstone / ivory limestone interleaved with cool slate-blue sea stone
+    float lateral = ntex(P.xz * 0.042 + 3.0).g;
+    float unitN = ntex(vec2(bed * 0.28 + 11.0, 5.5 + lateral * 2.8)).g + (nzB.r - 0.5) * 0.14;
+    float unit = smoothstep(0.24, 0.74, unitN);
+
+    // Skip negligible triplanar axes & high-freq close layers on distant mountains (>260m) to cut fragment texture bandwidth in half
+    Mat mZero; mZero.c = vec3(0.0); mZero.h = 0.5; mZero.n = vec2(0.0); mZero.r = 0.9;
+    Mat cx2 = mZero, cz2 = mZero, sxFar = mZero, szFar = mZero;
+    if (b.x > 0.015) {
+      cx2 = samp(L_CLIFF, uvx / S2 + 0.31, dxx / S2, dyx / S2);
+      sxFar = sampS(L_ROCK, uvx / 20.0 + 0.19, dxx / 20.0, dyx / 20.0);
+    }
+    if (b.z > 0.015) {
+      cz2 = samp(L_CLIFF, uvz / S2 + 0.31, dxz / S2, dyz / S2);
+      szFar = sampS(L_ROCK, uvz / 20.0 + 0.19, dxz / 20.0, dyz / 20.0);
+    }
+    Mat cx = cx2, cz = cz2, sx = sxFar, sz = szFar;
+    if (dist < 260.0) {
+      float nearRock = 1.0 - smoothstep(180.0, 260.0, dist);
+      if (b.x > 0.015) {
+        Mat cx1 = samp(L_CLIFF, uvx / S1, dxx / S1, dyx / S1);
+        cx = mixMat(cx2, cx1, (0.58 - 0.36 * farK) * nearRock);
+        Mat sx1 = sampS(L_ROCK, uvx / S3, dxx / S3, dyx / S3);
+        sx = mixMat(sxFar, sx1, (1.0 - farK * 0.55) * nearRock);
+      }
+      if (b.z > 0.015) {
+        Mat cz1 = samp(L_CLIFF, uvz / S1, dxz / S1, dyz / S1);
+        cz = mixMat(cz2, cz1, (0.58 - 0.36 * farK) * nearRock);
+        Mat sz1 = sampS(L_ROCK, uvz / S3, dxz / S3, dyz / S3);
+        sz = mixMat(szFar, sz1, (1.0 - farK * 0.55) * nearRock);
+      }
+    }
+    Mat ry = mZero;
+    if (b.y > 0.015) ry = sampS(L_ROCK, P.xz / 6.4, dPx.xz / 6.4, dPy.xz / 6.4);
+    float wsum = max(b.x + b.z, 1e-4);
+
+    vec3 cliffTex = (cx.c * b.x + cz.c * b.z) / wsum;
+    vec3 rockTex = (sx.c * b.x + sz.c * b.z) / wsum;
+
+    // 1. Cool coastal slate-stone (rich blue-slate stone, never washed-out plaster grey or coal black)
+    vec3 coolStone = mix(rockTex * vec3(0.45, 0.48, 0.55), cliffTex * vec3(1.16, 1.22, 1.36) + vec3(0.05, 0.065, 0.088), 0.44);
+    float shaleH = mix((sx.h * b.x + sz.h * b.z) / wsum, (cx.h * b.x + cz.h * b.z) / wsum, 0.50);
+    vec2 shaleNx = mix(sx.n, cx.n, 0.50), shaleNz = mix(sz.n, cz.n, 0.50);
+
+    // 2. Warm Ghibli sunlit limestone / golden coastal sandstone (rich sculptural warmth on sunlit cliff & peak faces)
+    vec3 warmStone = rockTex * vec3(0.79, 0.70, 0.55);
+    float sandH = (sx.h * b.x + sz.h * b.z) / wsum;
+
+    // Crisp geological strata shelves + vertical columnar flutes (sculpted canyon majesty & monumental peak ribs!)
+    float strataBroad = ntex(vec2(bed * 0.82 + 4.2, lateral * 3.1)).r;
+    float strataThin = ntex(vec2(bed * 3.1 + 13.7, 21.0)).b;
+    float ledgeSeam = smoothstep(0.75, 0.93, strataThin);
+    float wallCoord = (P.x * abs(N.z) + P.z * abs(N.x)) / max(abs(N.x) + abs(N.z), 0.1);
+    float colFlute = ntex(vec2(wallCoord * 0.65, bed * 0.075)).g * 0.58 + ntex(vec2(wallCoord * 1.85, bed * 0.16)).r * 0.42;
+    float fissure = smoothstep(0.70, 0.89, colFlute) * sheerWall;
+
+    // Warm sunlit ochre bands alternating with cooler weathered limestone beds
+    vec3 wallC = mix(coolStone, warmStone, mix(0.32, 0.90, unit) * (0.78 + 0.22 * mtnAlt));
+    vec3 ochreTint = mix(vec3(0.84, 0.89, 0.99), vec3(1.18, 1.04, 0.84), smoothstep(0.24, 0.78, strataBroad));
+    wallC *= ochreTint;
+
+    // Broad macro mineral washes across 35-95m faces (breaks up uniform canyon walls & mountain facets into painterly rock massing)
+    vec4 macroWash = ntex(vec2(wallCoord * 0.12, P.y * 0.15) + 9.0);
+    wallC *= mix(vec3(0.82, 0.86, 0.95), vec3(1.17, 1.06, 0.89), macroWash.r);
+    // Warm sunlit Mediterranean / Porco Rosso sandstone upper canyon rim strata
+    float upperWarm = smoothstep(22.0, 96.0, P.y) * sheerWall * smoothstep(0.28, 0.72, macroWash.g);
+    wallC = mix(wallC, wallC * vec3(1.18, 1.04, 0.83), upperWarm * 0.62);
+
+    // Subtle rain streaks & carved crevice shading (sculpted depth without black soot)
+    float streak = ntex(vec2(wallCoord * 1.65, P.y * 0.085)).a;
+    wallC *= mix(0.78, 1.07, smoothstep(0.22, 0.74, streak));
+    wallC *= 1.0 - (0.24 * ledgeSeam + 0.22 * fissure) * (0.55 + 0.45 * sheerWall);
+
+    float wallH = mix(shaleH, sandH, unit);
+    float wallR = mix(0.68, 0.86, unit);
+    // Chiseled geological relief normal: catches crisp sunlight along every mountain ridge rib & canyon strata ledge
+    vec2 strataBump = vec2((colFlute - 0.5) * 0.50 * sheerWall, (strataThin - 0.5) * 0.56);
+    vec2 wnx = mix(shaleNx * 1.50, sx.n * 1.40, unit) + strataBump;
+    vec2 wnz = mix(shaleNz * 1.50, sz.n * 1.40, unit) + strataBump;
+
+    // Relief contrast + crisp bright limestone crown on high Mount Wren peaks
+    wallC *= (0.78 + 0.40 * wallH) * mix(1.0, 1.12, alpineK);
+
+    vec3 topC = ry.c * vec3(0.66, 0.61, 0.52);
     float side = saturate((b.x + b.z) * 1.4);
     vec3 rc = mix(topC, wallC, side);
     float rh = mix(ry.h, wallH, side);
-    float rr = mix(0.85, wallR, side);
-    // sea-stained foot of the cliff: dark, wet, a little green
-    float tide = smoothstep(9.0, 0.6, P.y + (nzA.r - 0.5) * 5.0);
-    rc = mix(rc, rc * vec3(0.34, 0.40, 0.36), tide * 0.85);
-    rr = mix(rr, 0.22, tide * smoothstep(3.0, 0.3, P.y));
-    // lichen and moss creeping over rock that is not quite vertical
-    float moss = smoothstep(0.45, 0.72, nzB.r * 0.6 + nzA.b * 0.4) * smoothstep(0.62, 0.30, slope) * (1.0 - tide);
-    rc = mix(rc, vec3(0.16, 0.22, 0.06) * (0.7 + 0.6 * rh), moss * 0.7);
+    float rr = mix(0.84, wallR, side);
+
+    // Sea-stained foot of fjord & coastal cliffs: rich dark emerald-slate wet zone + waterline moss belt (0..18 m)
+    float tide = smoothstep(14.5, 0.6, P.y + (nzA.r - 0.5) * 6.5);
+    float wetBand = smoothstep(5.5, 0.3, P.y + (nzB.g - 0.5) * 2.2);
+    rc = mix(rc, rc * vec3(0.34, 0.42, 0.40), tide * 0.78);
+    // Subtle dark sea-moss ribbon right above the tide line
+    float seaMoss = smoothstep(1.2, 4.2, P.y) * smoothstep(9.5, 4.0, P.y + (nzA.b - 0.5) * 3.0) * smoothstep(0.35, 0.72, nzB.r);
+    rc = mix(rc, vec3(0.085, 0.165, 0.095), seaMoss * 0.48);
+    rr = mix(rr, 0.16, wetBand);
+
+    // Organic mountain rock-shelf moss & delicate strata-seam ferns (ZERO neon-green patches on sheer canyon walls or waterlines!)
+    float aboveBase = smoothstep(18.0, 38.0, P.y);
+    float mountainLedge = smoothstep(0.48, 0.24, slope) * mtnAlt * aboveBase;
+    float strataMoss = smoothstep(0.76, 0.92, strataThin) * smoothstep(0.54, 0.84, nzA.b) * aboveBase * (1.0 - tide) * 0.30;
+    float moss = saturate(max(mountainLedge * smoothstep(0.42, 0.74, nzB.r * 0.55 + nzA.b * 0.45), strataMoss));
+    // Rich deep emerald-olive moss that settles naturally into weathered rock crevices
+    vec3 mossCol = mix(vec3(0.082, 0.168, 0.066), vec3(0.155, 0.242, 0.080), nzA.g) * (0.72 + 0.44 * rh);
+    rc = mix(rc, mossCol, moss * mix(0.42, 0.76, mtnAlt));
 
     // whiteout triplanar normals
     vec3 tny = vec3(ry.n, 1.0);
@@ -662,18 +753,58 @@ void main(){
     Nw = normalize(mix(Nw, normalize(N + vec3(mp.n.x, 0.0, mp.n.y) * 0.85), paved));
   }
 
-  // ---- light
+  // ---- winter snowfall blanket (elevation, slope, canyon strata shelves, tide clearing & ice-crystal glints)
+  float snowAmt = 0.0;
+  float snowK = uWeather.x;
+  float nightK = uWeather.y;
+  if (snowK > 0.002){
+    float drift = ntexA(P.xz * 0.65 + 4.3).r * 0.55 + nzA.b * 0.30 + nzB.g * 0.15;
+    // Higher ground & gentle slopes blanket deeply; steep canyon walls hold crisp snow lines on horizontal ledges
+    float altSnow = smoothstep(2.2, 24.0, P.y + (drift - 0.5) * 14.0);
+    float flatSnow = smoothstep(0.50, 0.80, N.y + (drift - 0.5) * 0.24 + mtnAlt * 0.14);
+    float shelfSnow = smoothstep(0.32, 0.62, N.y + (nzB.r - 0.5) * 0.22) * smoothstep(0.55, 0.85, m.h) * 0.55;
+    float dryCoast = smoothstep(1.2, 4.2, P.y + (nzA.r - 0.5) * 1.6);
+    float wakeTrack = strippedFiltered(uv) * (1.0 - rockAmt) * 0.38; // broom wake sweeps a faint groove through fresh powder!
+    float paveThin = mix(1.0, 0.62 + 0.38 * drift, paved);          // town cobbles peek subtly through snow
+    snowAmt = saturate(max(flatSnow * (0.62 + 0.38 * altSnow), shelfSnow) * dryCoast * paveThin - wakeTrack) * snowK;
+    // Crisp wind-rippled snow surface normal & luminous alabaster snow albedo
+    vec3 snowCol = mix(vec3(0.78, 0.84, 0.92), vec3(0.95, 0.97, 1.00), 0.45 + 0.55 * drift);
+    vec3 snowN = normalize(N + vec3(nzB.r - 0.5, 0.0, nzB.g - 0.5) * 0.16);
+    m.c = mix(m.c, snowCol, snowAmt);
+    m.r = mix(m.r, 0.42, snowAmt);
+    Nw = normalize(mix(Nw, snowN, snowAmt * 0.82));
+  }
+
+  // ---- light (sculpted Ghibli sunlit warmth vs luminous cobalt-azure shadows; adapts cleanly to snow & moonlit night!)
   float cs = cloudShadow(P.xz, uTime);
   float sh = shadowBaked * cs * riderShadow(P) * townShadow(P, N);
-  float soft = (1.0 - rockAmt) * (1.0 - lowW) * (1.0 - paved);       // grass scatters light around the terminator
+  float soft = (1.0 - rockAmt * 0.78) * (1.0 - lowW) * (1.0 - paved);
   float ndlRaw = dot(Nw, uSunDir);
-  float dif = saturate((ndlRaw + 0.32 * soft) / (1.0 + 0.32 * soft));
-  float cav = mix(1.0, 0.55 + 0.45 * m.h, 0.7 * max(max(rockAmt, lowW), paved)); // crevice darkening from the height map
-  // walls in shade are filled by the sky and by light off the sea and the rock opposite
-  vec3 amb = mix(uAmbGround, uAmbSky, Nw.y * 0.5 + 0.5) * mix(ao, 0.35 + 0.65 * ao, rockAmt) * cav * (1.0 + 0.45 * rockAmt);
-  // sunlit ground throws warm light back up into shaded walls
-  amb += uSunColor * vec3(0.30, 0.36, 0.16) * 0.10 * saturate(1.0 - Nw.y) * ao * shadowBaked;
+  float dif = saturate((ndlRaw + 0.30 * soft) / (1.0 + 0.30 * soft));
+  float cav = mix(1.0, 0.62 + 0.38 * m.h, 0.68 * max(max(rockAmt, lowW), paved) * (1.0 - snowAmt * 0.72));
+  // Luminous Mediterranean / Ghibli cobalt-blue sky fill by day, serene moonlight indigo by night
+  vec3 dayCobalt = mix(vec3(0.28, 0.48, 0.88), vec3(0.46, 0.62, 0.88), snowAmt * 0.65);
+  vec3 skyFill = mix(uAmbSky, dayCobalt, 0.50 * max(rockAmt, max(mtnAlt * 0.65, snowAmt * 0.55)) * (1.0 - nightK * 0.85));
+  vec3 amb = mix(uAmbGround * (0.98 + 0.22 * mtnAlt), skyFill, Nw.y * 0.5 + 0.5)
+           * mix(ao, 0.44 + 0.56 * ao, max(rockAmt, max(mtnAlt * 0.50, snowAmt * 0.60))) * cav * (1.0 + 0.48 * rockAmt * (1.0 - snowAmt * 0.55));
+  // Subtle turquoise sea bounce illuminating lower fjord walls (dimmed gently at night)
+  float seaBounce = smoothstep(55.0, 2.0, P.y) * smoothstep(0.32, 0.70, cliffy) * saturate(1.0 - Nw.y);
+  amb += vec3(0.06, 0.24, 0.30) * seaBounce * (0.35 + 0.65 * ao) * (1.0 - nightK * 0.78);
+  // Warm meadow bounce reflected up into mountain rock faces
+  amb += uSunColor * vec3(0.24, 0.34, 0.18) * 0.11 * saturate(1.0 - Nw.y) * mtnAlt * (0.4 + 0.6 * ao) * mix(shadowBaked, 1.0, 0.30 * rockAmt) * (1.0 - snowAmt * 0.7);
   vec3 col = m.c * (uSunColor * dif * sh + amb);
+
+  // Subtle sunlit / moonlit atmospheric rim along high mountain & canyon silhouettes
+  float mtnRim = pow(1.0 - saturate(dot(Nw, V)), 3.2) * max(mtnAlt, cliffy * 0.55) * (0.35 + 0.65 * saturate(dot(-V, uSunDir) * 0.5 + 0.5));
+  col += mix(uSkyHorizon, uSunHalo * 1.1 + 0.22 * (1.0 - nightK), 0.38) * mtnRim * mix(0.16, 0.24, nightK) * (0.35 + 0.65 * ao);
+
+  // Crisp ice-crystal snow sparkle under sun or moonlight (close/mid range)
+  if (snowAmt > 0.05) {
+    vec3 H0 = normalize(uSunDir + V);
+    float sparkN = hash12(floor(P.xz * 7.5 + floor(V.xz * 6.0)));
+    float glint = smoothstep(0.965, 0.998, sparkN) * pow(saturate(dot(Nw, H0)), 14.0) * (1.0 - smoothstep(18.0, 140.0, dist));
+    col += uSunColor * glint * snowAmt * sh * 1.85;
+  }
 
   // specular: wet stone and sand glint, dry ground barely
   vec3 H = normalize(uSunDir + V);

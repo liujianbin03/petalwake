@@ -5,6 +5,7 @@ export const U = {
   uTime: { value: 0 },
   uCamPos: { value: new THREE.Vector3() },
   uSunDir: { value: new THREE.Vector3(0.3, 0.6, -0.5).normalize() },
+  uMoonDir: { value: new THREE.Vector3(0.50, 0.275, -0.822).normalize() },
   uSunColor: { value: new THREE.Vector3(1, 0.95, 0.85) },
 
   // sky / atmosphere palette (linear)
@@ -15,6 +16,8 @@ export const U = {
   uAmbSky: { value: new THREE.Vector3() },
   uAmbGround: { value: new THREE.Vector3() },
   uFog: { value: new THREE.Vector4(1.5e-4, 1 / 420, 0, 0) }, // density, falloff, -, -
+  uWeather: { value: new THREE.Vector4(0, 0, 0, 0) },        // x=snowCover, y=night, z=snowFall, w=cityGlow
+  uEnvFX: { value: new THREE.Vector4(0, 0, 0, 0) },          // x=sunset, y=aurora, z=fireflies, w=biolum
 
   // terrain lookups
   uHeightTex: { value: null },
@@ -68,7 +71,7 @@ export const World = {
   meta: null,
 };
 
-/** Time-of-day palettes. All colours linear. */
+/** Time-of-day & weather palettes. All colours linear. */
 export const ENV = {
   afternoon: {
     sunColor: [3.3, 3.0, 2.55],
@@ -79,11 +82,81 @@ export const ENV = {
     ambSky: [0.36, 0.52, 0.80],
     ambGround: [0.20, 0.23, 0.14],
     fog: [1.35e-4, 1 / 420],
+    weather: [0, 0, 0, 0],
+    envFX: [0, 0, 0, 0],
+    exposure: 1.0,
+    bloom: 0.085,
+    rays: 0.55,
+    sat: 1.12,
+  },
+  sunset: {
+    sunColor: [3.65, 1.82, 0.96],
+    zenith: [0.042, 0.068, 0.260],
+    mid: [0.295, 0.195, 0.385],
+    horizon: [1.060, 0.515, 0.315],
+    halo: [1.35, 0.56, 0.22],
+    ambSky: [0.34, 0.25, 0.42],
+    ambGround: [0.26, 0.17, 0.12],
+    fog: [1.75e-4, 1 / 400],
+    weather: [0, 0, 0, 0.52],
+    envFX: [1, 0, 0.35, 0],
+    exposure: 1.02,
+    bloom: 0.115,
+    rays: 0.78,
+    sat: 1.16,
+  },
+  snow: {
+    sunColor: [2.15, 2.18, 2.26],
+    zenith: [0.105, 0.215, 0.420],
+    mid: [0.265, 0.395, 0.575],
+    horizon: [0.680, 0.745, 0.835],
+    halo: [0.88, 0.90, 0.96],
+    ambSky: [0.56, 0.65, 0.80],
+    ambGround: [0.46, 0.50, 0.58],
+    fog: [2.45e-4, 1 / 360],
+    weather: [1, 0, 1, 0],
+    envFX: [0, 0, 0, 0],
+    exposure: 0.94,
+    bloom: 0.072,
+    rays: 0.25,
+    sat: 0.96,
+  },
+  night: {
+    sunColor: [0.56, 0.70, 1.04],
+    zenith: [0.004, 0.011, 0.036],
+    mid: [0.013, 0.032, 0.092],
+    horizon: [0.042, 0.078, 0.165],
+    halo: [0.38, 0.56, 0.95],
+    ambSky: [0.082, 0.135, 0.275],
+    ambGround: [0.036, 0.052, 0.088],
+    fog: [1.75e-4, 1 / 460],
+    weather: [0, 1, 0, 1],
+    envFX: [0, 0.22, 1, 1],
+    exposure: 1.08,
+    bloom: 0.135,
+    rays: 0.30,
+    sat: 1.10,
+  },
+  snow_night: {
+    sunColor: [0.48, 0.62, 0.92],
+    zenith: [0.010, 0.022, 0.058],
+    mid: [0.028, 0.054, 0.118],
+    horizon: [0.088, 0.128, 0.215],
+    halo: [0.34, 0.48, 0.82],
+    ambSky: [0.125, 0.178, 0.310],
+    ambGround: [0.095, 0.125, 0.185],
+    fog: [2.65e-4, 1 / 350],
+    weather: [1, 1, 1, 1],
+    envFX: [0, 1, 0, 0.85],
+    exposure: 1.04,
+    bloom: 0.130,
+    rays: 0.22,
+    sat: 1.02,
   },
 };
 
 export function applyEnv(name) {
-  const e = ENV[name];
+  const e = ENV[name] || ENV.afternoon;
   U.uSunColor.value.fromArray(e.sunColor);
   U.uSkyZenith.value.fromArray(e.zenith);
   U.uSkyMid.value.fromArray(e.mid);
@@ -92,6 +165,8 @@ export function applyEnv(name) {
   U.uAmbSky.value.fromArray(e.ambSky);
   U.uAmbGround.value.fromArray(e.ambGround);
   U.uFog.value.set(e.fog[0], e.fog[1], 0, 0);
+  if (e.weather) U.uWeather.value.fromArray(e.weather);
+  if (e.envFX) U.uEnvFX.value.fromArray(e.envFX);
 }
 
 /** Pick the shared uniforms a material needs. */

@@ -39,8 +39,8 @@ const ring = (t, w, z) => (t < 0 ? 0 : Math.exp(-z * t) * Math.cos(w * t));   //
 const turn = (a) => Math.atan2(Math.sin(a), Math.cos(a));         // an angle brought into -pi..pi
 
 export const LAND = {
-  RANGE: 60,        // m: a pad this close can be landed on
-  V_APP: 12,        // m/s held on the way round to the final
+  RANGE: 95,        // m: a pad this close can be landed on (generous for higher cruise speeds)
+  V_APP: 15,        // m/s held on the way round to the final
   V_WALK: 1.5,      // m/s over the last of the way
   BLEED: 0.62,      // 1/s: how the speed runs off with the distance left (v = V_WALK + BLEED * left)
   BRAKE: 1.9,       // 1/s: how hard the broom is reined in when the landing begins

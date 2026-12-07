@@ -144,12 +144,14 @@ export class Gameplay {
 
     // keys are drained every step and acted on only while she is being flown
     const play = g.state === 'play', inp = g.input;
-    const tapLand = inp.take('Space2'), tapSpace = inp.take('Space'), tapQ = inp.take('KeyQ');
+    const tapLand = inp.take('Space2') || inp.take('KeyE'), tapSpace = inp.take('Space'), tapQ = inp.take('KeyQ');
 
     // the trick and the landing each pose the seated rider from a clean slate
     const seat = g.rider.seat;
     seat.hop = 0; seat.sy = 1; seat.flip = 0; seat.calm = 0;
-    if (play && tapQ) this.trick.start();
+    if (play && tapQ && this.trick.start()) {
+      g.windrings?.triggerSonic?.(f.pos, f.fwd, { baseScale: 0.75, growScale: 4.8, dur: 0.42, driftSpeed: f.speed * 0.3 });
+    }
     this.trick.update(dt);
 
     L.update(dt, ctl);

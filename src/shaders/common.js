@@ -40,6 +40,7 @@ vec4 ntex(vec2 p){ return texture(uNoiseTex, p / 256.0); }
 
 export const ATMOSPHERE = /* glsl */`
 uniform vec3 uSunDir;
+uniform vec3 uMoonDir;
 uniform vec3 uSunColor;
 uniform vec3 uSkyZenith;
 uniform vec3 uSkyMid;
@@ -48,6 +49,8 @@ uniform vec3 uSunHalo;
 uniform vec3 uAmbSky;
 uniform vec3 uAmbGround;
 uniform vec4 uFog;
+uniform vec4 uWeather; // x=snowCover, y=night, z=snowFall, w=cityGlow
+uniform vec4 uEnvFX;   // x=sunset, y=aurora, z=fireflies, w=biolum
 uniform vec3 uCamPos;
 uniform vec4 uCloudFlow;
 
@@ -55,17 +58,25 @@ vec2 cloudSourceXZ(vec2 worldXZ){
   return mat2(uCloudFlow.x, uCloudFlow.y, -uCloudFlow.y, uCloudFlow.x) * worldXZ + uCloudFlow.zw;
 }
 
-// Clear-sky radiance for a view direction (no sun disc, no clouds).
+// Clear-sky radiance for a view direction (no sun/moon disc, no clouds).
 vec3 skyBase(vec3 d){
   float y = max(d.y, 0.0);
-  float mu = dot(d, uSunDir);
+  // Sunset pulls the warm sun glow gracefully lower toward the horizon; night tracks the full moon
+  vec3 sunsetDir = normalize(vec3(uSunDir.x, 0.145, uSunDir.z));
+  vec3 celDir = normalize(mix(mix(uSunDir, sunsetDir, uEnvFX.x), uMoonDir, uWeather.y));
+  float mu = dot(d, celDir);
   float hz = pow(1.0 - y, 5.0);
   vec3 c = mix(uSkyMid, uSkyZenith, pow(y, 0.62));
   c = mix(c, uSkyHorizon, hz);
-  // forward-scattering glow around the sun, strongest in the thick air near the horizon
+  // Rosy-peach dusk band across the mid-low horizon during sunset
+  if (uEnvFX.x > 0.01) {
+    float duskBand = exp(-pow((y - 0.11) * 7.5, 2.0)) * (0.45 + 0.55 * saturate(mu * 0.5 + 0.5));
+    c += vec3(0.42, 0.16, 0.22) * duskBand * uEnvFX.x;
+  }
+  // forward-scattering glow around the sun (by day/sunset) or full moon (at night)
   float m = max(mu, 0.0);
   c += uSunHalo * (pow(m, 7.0) * 0.20 + pow(m, 40.0) * 0.28 + pow(m, 600.0) * 1.4) * (0.55 + 0.9 * hz);
-  // slightly darker, bluer sky opposite the sun
+  // slightly darker, bluer sky opposite the sun/moon
   c *= 1.0 - 0.14 * pow(max(-mu, 0.0), 2.0) * (1.0 - hz);
   return c;
 }

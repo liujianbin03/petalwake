@@ -16,26 +16,27 @@ const SHARED = [...SKY_UNIFORMS, 'uTime', 'uHeightTex', 'uSplatTex', 'uLightTex'
 // shell definitions. fade = [in0, in1, out0, out1] (metres from camera)
 // ----------------------------------------------------------------------------------------
 export const QUALITY = {
-  high: { grass: 1.0, flowers: 1.0 },
-  medium: { grass: 0.6, flowers: 0.7 },
-  low: { grass: 0.33, flowers: 0.45 },
+  high:     { grass: 0.92, flowers: 0.92, wMul: 1.05 },
+  balanced: { grass: 0.56, flowers: 0.64, wMul: 1.20 },
+  medium:   { grass: 0.56, flowers: 0.64, wMul: 1.20 },
+  low:      { grass: 0.34, flowers: 0.44, wMul: 1.32 },
 };
 
-function grassShells(q) {
+function grassShells(q, wMul = 1.0) {
   return [
-    { cell: 7, per: 176 * q, segs: 5, width: 0.021, height: 0.50, fade: [-1, 0, 11, 16], lean: 1.0, root: 1.0 },
-    { cell: 15, per: 42 * q, segs: 3, width: 0.046, height: 0.52, fade: [10, 15, 40, 52], lean: 1.0, root: 0.72 },
-    { cell: 34, per: 6.2 * q, segs: 2, width: 0.150, height: 0.56, fade: [38, 50, 118, 150], lean: 0.9, root: 0.30 },
+    { cell: 9,  per: 158 * q, segs: 3, width: 0.022 * wMul, height: 0.50, fade: [-1, 0, 11, 16], lean: 1.0, root: 1.0 },
+    { cell: 18, per: 38 * q,  segs: 2, width: 0.048 * wMul, height: 0.52, fade: [10, 15, 38, 50], lean: 1.0, root: 0.72 },
+    { cell: 40, per: 5.8 * q, segs: 1, width: 0.155 * wMul, height: 0.56, fade: [36, 48, 114, 145], lean: 0.9, root: 0.30 },
   ];
 }
 // Flowers thin with distance as FLOWER_N0 * (FLOWER_D0 / d)^1.5 candidates per square metre, and
 // grow as (d / FLOWER_D0)^0.75, which keeps cover constant. (The splat density then decides how
 // many of the candidates actually bloom.)
-const FLOWER_N0 = 42, FLOWER_D0 = 14, FLOWER_END = 310;   // beyond that the ground's own flower wash carries the colour
+const FLOWER_N0 = 40, FLOWER_D0 = 14, FLOWER_END = 290;   // beyond that the ground's own flower wash carries the colour
 function flowerShells(q) {
   // each shell supplies candidates at its own density and takes over where the field has thinned
   // to it: d = D0 * (N0 / N)^(2/3)
-  const frac = [1, 0.38, 0.12, 0.03], cell = [11, 22, 46, 105], lod = [0, 1, 2, 2];
+  const frac = [1, 0.38, 0.12, 0.03], cell = [13, 25, 50, 112], lod = [0, 1, 2, 2];
   const at = (f) => FLOWER_D0 * Math.pow(1 / f, 2 / 3);
   return frac.map((f, i) => ({
     cell: cell[i], per: FLOWER_N0 * q * f, lod: lod[i], n0: FLOWER_N0 * q,
@@ -73,12 +74,12 @@ function flowerGeometry(lod) {
   // (only the nearest shell draws stems: by 25 m they are a fraction of a pixel wide)
   const pos = [], idx = [];
   if (lod < 1) {
-    const S = 4;
+    const S = 2;
     for (let i = 0; i <= S; i++) pos.push(-1, i / S, 0, 1, i / S, 0);
     for (let i = 0; i < S; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
   }
   const base = pos.length / 3;
-  const R = lod === 0 ? 10 : lod === 1 ? 6 : 4;
+  const R = lod === 0 ? 7 : lod === 1 ? 5 : 4;
   pos.push(0, 0, 1);
   for (let i = 0; i < R; i++) { const a = (i / R) * Math.PI * 2; pos.push(Math.cos(a), Math.sin(a), 1); }
   for (let i = 0; i < R; i++) idx.push(base, base + 1 + i, base + 1 + ((i + 1) % R));
@@ -233,6 +234,9 @@ void main(){
   vec3 tipC = vTint * mix(1.30, 1.62, uRoot) + vec3(0.050, 0.060, 0.004) * uRoot;
   vec3 alb = mix(rootC, tipC, pow(t, 1.25)) * mix(0.84, 1.16, vInfo.y);
   alb = mix(alb, vec3(0.50, 0.46, 0.20), smoothstep(0.80, 1.0, t) * 0.30 * vInfo.y);   // seed-head straw
+  // Winter frost & snow dusting clinging to grass tips
+  float frost = uWeather.x * smoothstep(0.08, 0.85, t + vInfo.y * 0.35) * 0.82;
+  alb = mix(alb, vec3(0.84, 0.90, 0.97), frost);
 
   float sh = vInfo.w * cloudShadow(vWorld.xz, uTime) * riderShadow(vWorld);
   float ndl = dot(N, uSunDir);
@@ -437,6 +441,8 @@ void main(){
     if (alpha < 0.02) discard;
   }
   if (dot(N, V) < 0.0) N = -N;
+  // Soft frost-rimmed petals in snowy weather (winter meadow blooms poking gently through snow)
+  alb = mix(alb, vec3(0.86, 0.91, 0.98), uWeather.x * mix(0.72, 0.58, glow));
   float ndl = dot(N, uSunDir);
   float dif = saturate(ndl * 0.5 + 0.5);
   // petals are thin: they light up from behind
@@ -512,13 +518,13 @@ export class Meadow {
   }
 
   setQuality(name) {
-    const q = QUALITY[name] || QUALITY.high;
+    const q = QUALITY[name] || QUALITY.balanced;
     if (this.shells) for (const s of this.shells) {
       for (const m of s.pool) { this.group.remove(m); m.material.dispose(); m.geometry.dispose(); }
       s.geo.dispose();
     }
     this.shells = [
-      ...grassShells(q.grass).map((d) => new Shell(this, d, 'grass')),
+      ...grassShells(q.grass, q.wMul || 1).map((d) => new Shell(this, d, 'grass')),
       ...flowerShells(q.flowers).map((d) => new Shell(this, d, 'flower')),
     ];
     this.quality = name;
@@ -626,22 +632,28 @@ export class Meadow {
     return entry.width * (bottom - top);
   }
 
-  update(camera) {
+  update(camera, speed = 0) {
     const cam = camera.position, T = this.terrain;
     this._m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this._fr.setFromProjectionMatrix(this._m, camera.coordinateSystem, camera.reversedDepth);
     const box = this._box;
     const ground = Math.max(T.heightAt(cam.x, cam.z), 0);
+    const camAgl = cam.y - ground;
+    // At high boost speeds motion blur softens distant petals/blades; trim far draw radius gently for steady 60fps
+    const speedTrim = speed > 62 ? Math.max(0.76, 1.0 - (speed - 62) * 0.004) : 1.0;
     let cells = 0, blades = 0, flowers = 0;
     for (const sh of this.shells) {
       const { cell, fade } = sh.def;
       // reach of this shell, and (for the flower shells) the radius inside which a nearer one has it covered
-      const R = fade ? fade[3] : sh.def.far, Rin = fade ? 0 : Math.max(0, sh.def.near - cell * 1.5 - 3);
+      const rawR = fade ? fade[3] : sh.def.far;
+      const R = rawR > 60 ? rawR * speedTrim : rawR;
+      const Rin = fade ? 0 : Math.max(0, sh.def.near - cell * 1.5 - 3);
       const grid = sh.kind === 'grass' ? this.coverGrass : this.coverFlower;
       const list = this._list;
       list.length = 0;
-      // the camera can be far above the ground: nothing to draw then
-      if (cam.y - ground < R + 30 && !(this.hide && this.hide[sh.kind])) {
+      // Skip nearest shell entirely when flying well above its reach, and skip all shells at high altitude
+      const skipNear = camAgl > rawR + 6 && rawR < 32;
+      if (!skipNear && camAgl < R + 24 && !(this.hide && this.hide[sh.kind])) {
         const cx0 = Math.floor((cam.x - R) / cell), cx1 = Math.floor((cam.x + R) / cell);
         const cz0 = Math.floor((cam.z - R) / cell), cz1 = Math.floor((cam.z + R) / cell);
         for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) {

@@ -106,12 +106,12 @@ export function makeWaveNormalTexture() {
 
 export class Water {
   constructor(sky) {
-    // radial grid: dense underfoot, stretching to the horizon
-    const RINGS = 230, SEGS = 256;
+    // radial grid: dense underfoot, stretching to the horizon (trimmed rings/segs cut ~45% Gerstner vertex work)
+    const RINGS = 168, SEGS = 192;
     const pos = new Float32Array((RINGS + 1) * SEGS * 3);
     let k = 0;
     for (let i = 0; i <= RINGS; i++) {
-      const r = i === RINGS ? 60000 : 5.5 * (Math.pow(1.037, i) - 1);
+      const r = i === RINGS ? 60000 : 5.5 * (Math.pow(1.0505, i) - 1);
       for (let j = 0; j < SEGS; j++) {
         const a = ((j + (i & 1) * 0.5) / SEGS) * Math.PI * 2;
         pos[k++] = Math.cos(a) * r; pos[k++] = 0; pos[k++] = Math.sin(a) * r;
@@ -149,7 +149,7 @@ export class Water {
     });
     this.mesh = new THREE.Mesh(geo, this.material);
     this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = 10;
+    this.mesh.renderOrder = 220; // after terrain (200) so land occludes far/under-island ocean via Early-Z
   }
 
   update(camera) {
@@ -174,10 +174,12 @@ export class Water {
 
   renderReflection(camera, size) {
     if (!this.reflRT) return;
-    const w = Math.max(8, size.x >> 1), h = Math.max(8, size.y >> 1);
+    // 1/3 screen scale cuts reflection fillrate by 56% vs 1/2 screen with zero visible difference through wave ripples
+    const w = Math.max(8, Math.round(size.x * 0.34)), h = Math.max(8, Math.round(size.y * 0.34));
     if (this.reflRT.width !== w || this.reflRT.height !== h) this.reflRT.setSize(w, h);
-    // under water or far above there is nothing worth mirroring
-    if (camera.position.y < 0.2 || camera.position.y > 900) { this.reflOn.value = 0; return; }
+    // under water, far above, or looking steeply up into the sky: skip the second terrain render completely
+    const look = this._v.set(0, 0, -1).applyQuaternion(camera.quaternion);
+    if (camera.position.y < 0.2 || camera.position.y > 750 || look.y > 0.44) { this.reflOn.value = 0; return; }
     const vc = this.reflCam;
     vc.fov = camera.fov; vc.aspect = camera.aspect; vc.near = camera.near; vc.far = camera.far;
     vc.updateProjectionMatrix();
@@ -353,13 +355,20 @@ void main(){
     vec2 ed = min(ruv0, 1.0 - ruv0);
     refl = mix(sky, rt.rgb / max(rt.a, 1e-3), rt.a * mix(1.0, 0.42, rough) * smoothstep(0.0, 0.03, min(ed.x, ed.y)) * step(0.0, rc.w));
   }
-  // sun glitter: tight sparkle up close, a broad shimmering road toward the horizon
-  vec3 H = normalize(uSunDir + V);
+  // sun glitter by day, golden sunset highway at dusk, shimmering silver moonlight path straight to the full moon at night!
+  vec3 sunsetDir = normalize(vec3(uSunDir.x, 0.145, uSunDir.z));
+  vec3 daySpecDir = normalize(mix(uSunDir, sunsetDir, uEnvFX.x));
+  vec3 specDir = normalize(mix(daySpecDir, uMoonDir, uWeather.y));
+  vec3 H = normalize(specDir + V);
   float ndh = saturate(dot(N, H));
   float rough = mix(0.035, 0.16, graze);
   float a2 = rough * rough;
   float D = a2 / (3.14159 * pow(ndh * ndh * (a2 - 1.0) + 1.0, 2.0));
-  vec3 spec = uSunColor * min(D, 900.0) * 0.022 * sunVis * (0.3 + 0.7 * F / max(F, 0.02) * 0.4);
+  vec3 daySpecCol = mix(uSunColor, vec3(1.55, 0.72, 0.34), uEnvFX.x * 0.75);
+  vec3 specCol = mix(daySpecCol, vec3(0.95, 1.04, 1.28), uWeather.y);
+  float specVis = mix(sunVis, mix(0.45, 1.0, cs), uWeather.y);
+  float specGain = mix(mix(0.022, 0.042, uEnvFX.x), 0.040, uWeather.y);
+  vec3 spec = specCol * min(D, 900.0) * specGain * specVis * (0.3 + 0.7 * F / max(F, 0.02) * 0.4);
 
   vec3 col = mix(body, refl, F) + spec;
 
@@ -392,6 +401,7 @@ void main(){
   // first, then lace, then flecks gathered into windrows - and a pale band of aerated water
   // outlasts the foam itself.
   float boil = 0.0;
+  float wakeBio = 0.0;
   if (wk.a > 0.003){
     float ageN = clamp(-log(max(wk.a, 1e-4)) / 3.3, 0.0, 1.0);    // 0 just laid .. 1 after ~30 s
     float lace = ntex(P.xz * 2.3 + vec2(uTime * 0.04, -uTime * 0.03)).a * 0.55 + bubbles * 0.45;
@@ -401,20 +411,37 @@ void main(){
     foam = max(foam, wf);
     boil = wf * (1.0 - smoothstep(0.0, 0.12, ageN));
     float slick = (1.0 - ageN) * (1.0 - ageN);
+    wakeBio = (wf * (1.0 - ageN * 0.65) * 0.78 + slick * slick * 0.52 + clamp(wk.z, 0.0, 1.2) * 0.28) * (0.76 + 0.24 * sin(uTime * 3.4 + P.x * 0.42 + P.z * 0.42));
     col += vec3(0.03, 0.30, 0.27) * (slick * 0.80 + wk.z * 0.4) * (uSunColor * 0.11);
   }
   // the plunge pool under the waterfall boils
   float fd = distance(P.xz, uFallBase.xy);
+  float fallBio = 0.0;
   if (fd < uFallBase.z * 3.0){
     float ring = sin(fd * 0.9 - uTime * 3.0) * 0.5 + 0.5;
-    float boil = smoothstep(uFallBase.z * 3.0, uFallBase.z * 0.4, fd);
-    foam = max(foam, smoothstep(0.75 - boil * 0.75, 0.95 - boil * 0.55, bubbles + ring * 0.12 * (1.0 - boil)));
+    float fboil = smoothstep(uFallBase.z * 3.0, uFallBase.z * 0.4, fd);
+    float ffoam = smoothstep(0.75 - fboil * 0.75, 0.95 - fboil * 0.55, bubbles + ring * 0.12 * (1.0 - fboil));
+    foam = max(foam, ffoam);
+    fallBio = ffoam * fboil * 0.55;
   }
   foam = saturate(foam);
   vec3 foamCol = vec3(0.93, 0.96, 0.98) * (uSunColor * 0.30 * (0.25 + 0.75 * sunVis) * saturate(dot(N, uSunDir) * 0.6 + 0.4) + uAmbSky * 0.62);
   // fresh churn is not a flat white: it boils, with green water showing through the thin patches
   foamCol *= 1.0 - boil * 0.30 * smoothstep(0.62, 0.30, fz2.b * 0.5 + fz1.g * 0.5);
   col = mix(col, foamCol, foam);
+
+  // ---- Starlit Bioluminescent Sea ("Blue Tears"): electric cyan-blue dinoflagellate glow on surf, wakes & waterfall churn
+  float biolum = uEnvFX.w;
+  if (biolum > 0.01) {
+    float spark = smoothstep(0.54, 0.90, fz2.r * 0.58 + fz1.a * 0.42);
+    float shoreGlow = (lace * 0.85 + surfBand * 0.42 + churn * 0.46) * (0.62 + 0.78 * spark);
+    float totalGlow = clamp(wakeBio * (0.72 + 0.62 * spark) + shoreGlow * 0.66 + fallBio * 0.85, 0.0, 1.35);
+    vec3 bioDeep = vec3(0.015, 0.26, 1.05);
+    vec3 bioBright = vec3(0.06, 0.76, 1.42);
+    vec3 bioCol = mix(bioDeep, bioBright, clamp(totalGlow * 0.65 + spark * 0.35, 0.0, 1.0));
+    float nearFade = 1.0 / (1.0 + dist * 0.0014);
+    col += bioCol * totalGlow * biolum * (0.50 + 0.50 * nearFade);
+  }
 
   col = applyAtmosphere(col, P);
   gl_FragColor = vec4(col, 1.0);

@@ -67,9 +67,52 @@ export class Rider {
     const sc = this.sun.shadow.camera;
     sc.left = -2.2; sc.right = 2.2; sc.top = 2.2; sc.bottom = -2.2; sc.near = 0.5; sc.far = 14;
     this.fill = new THREE.HemisphereLight(0xffffff, 0xffffff, 1);
+    // Magic warm broom lantern light that wakes softly at night, illuminating rider, cape & broom!
+    this.lanternLight = new THREE.PointLight(0xffb558, 0, 14, 1.4);
     this.lights = new THREE.Group();
-    this.lights.add(this.sun, this.sun.target, this.fill);
+    this.lights.add(this.sun, this.sun.target, this.fill, this.lanternLight);
     this.sunVis = 1;
+
+    // Warm swinging lantern halo billboard mounted in rider's local frame
+    const lg = new THREE.BufferGeometry();
+    lg.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, -1, 1, 0, 1, 1, 0]), 3));
+    lg.setIndex([0, 1, 2, 1, 3, 2]);
+    this.lanternGlowMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: U.uTime, uGlow: { value: 0 } },
+      vertexShader: /* glsl */`
+        varying vec2 vUv;
+        void main(){
+          vec4 mv = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+          mv.xy += position.xy * 0.46;
+          vUv = position.xy;
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: /* glsl */`
+        precision highp float;
+        uniform float uTime;
+        uniform float uGlow;
+        varying vec2 vUv;
+        void main(){
+          if (uGlow < 0.01) discard;
+          float r = length(vUv);
+          if (r > 1.0) discard;
+          float core = exp(-r * r * 28.0) * 2.4;
+          float halo = exp(-r * r * 4.5) * 0.65;
+          float flk = 0.93 + 0.07 * sin(uTime * 8.3) * cos(uTime * 5.1);
+          float v = (core + halo) * (1.0 - smoothstep(0.7, 1.0, r)) * uGlow * flk;
+          vec3 c = mix(vec3(1.0, 0.60, 0.22), vec3(1.0, 0.92, 0.68), smoothstep(0.45, 0.0, r));
+          gl_FragColor = vec4(c * v * 1.5, v);
+        }
+      `,
+      transparent: true, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    });
+    this.lanternGlow = new THREE.Mesh(lg, this.lanternGlowMat);
+    this.lanternGlow.frustumCulled = false;
+    this.lanternGlow.renderOrder = 45;
+    this.tilt.add(this.lanternGlow);
+    this._lanternPivotScaled = new THREE.Vector3().fromArray(info.lanternPivot).multiplyScalar(SCALE);
+    this._lanternPos = new THREE.Vector3();
 
     // ---- shadow map for the world shaders (depth from the sun's point of view)
     const depth = new THREE.DepthTexture(SHADOW_SIZE, SHADOW_SIZE, THREE.FloatType);
@@ -270,9 +313,54 @@ export class Rider {
     this.sun.position.copy(flight.pos).addScaledVector(s, 7);
     this.sun.target.position.copy(flight.pos);
     const sky = U.uAmbSky.value, gr = U.uAmbGround.value;
+    const nightK = U.uWeather.value.y;
+    const envK = 1.0 - 0.78 * nightK; // dim daytime baked sky IBL at night so moonlight & broom lantern shine cleanly
+    for (const o of this.meshes) if (o.material) o.material.envMapIntensity = envK;
+    if (this.standing) {
+      this.standing.model.traverse((o) => { if (o.isMesh && o.material) o.material.envMapIntensity = envK; });
+    }
+
     this.fill.color.setRGB(sky.x + (0.80 - sky.x) * 0.5 * inside, sky.y + (0.86 - sky.y) * 0.5 * inside, sky.z + (0.95 - sky.z) * 0.5 * inside);
     this.fill.groundColor.setRGB(gr.x * 1.6, gr.y * 1.6, gr.z * 1.6);
     this.fill.intensity = Math.PI * (0.55 + 0.35 * inside);
+
+    // Broom lantern warm point light & glowing halo at night (follows real pendulum swing!)
+    const lGlow = Math.min(1, nightK * 1.15);
+    this.lanternGlowMat.uniforms.uGlow.value = lGlow;
+    const lp = this._lanternPivotScaled;
+    const swX = this.uniforms.uLantern.value.x, swZ = this.uniforms.uLantern.value.y;
+    const drop = 0.24 * SCALE;
+    this.lanternGlow.position.set(
+      lp.x + Math.sin(swZ) * drop,
+      lp.y - Math.cos(swX) * Math.cos(swZ) * drop,
+      lp.z - Math.sin(swX) * drop,
+    );
+    this.lanternGlow.visible = lGlow > 0.01 && !this.off.on;
+    this.group.updateMatrixWorld(true);
+    this._lanternPos.copy(this.lanternGlow.position).applyMatrix4(this.tilt.matrixWorld);
+    this.lanternLight.position.copy(this._lanternPos);
+    this.lanternLight.intensity = lGlow * (7.2 + 0.6 * Math.sin(time * 7.4));
+  }
+
+  /** Refresh sun/sky/IBL/lantern lighting without advancing pose (used when switching weather in Photo Mode). */
+  syncLighting(time) {
+    const sc = U.uSunColor.value, sky = U.uAmbSky.value, gr = U.uAmbGround.value;
+    const nightK = U.uWeather.value.y;
+    this.sun.color.setRGB(sc.x * 0.35, sc.y * 0.35, sc.z * 0.35);
+    const envK = 1.0 - 0.78 * nightK;
+    for (const o of this.meshes) if (o.material) o.material.envMapIntensity = envK;
+    if (this.standing) {
+      this.standing.model.traverse((o) => { if (o.isMesh && o.material) o.material.envMapIntensity = envK; });
+    }
+    this.fill.color.setRGB(sky.x, sky.y, sky.z);
+    this.fill.groundColor.setRGB(gr.x * 1.6, gr.y * 1.6, gr.z * 1.6);
+    const lGlow = Math.min(1, nightK * 1.15);
+    this.lanternGlowMat.uniforms.uGlow.value = lGlow;
+    this.lanternGlow.visible = lGlow > 0.01 && !this.off.on;
+    this.group.updateMatrixWorld(true);
+    this._lanternPos.copy(this.lanternGlow.position).applyMatrix4(this.tilt.matrixWorld);
+    this.lanternLight.position.copy(this._lanternPos);
+    this.lanternLight.intensity = lGlow * (7.2 + 0.6 * Math.sin(time * 7.4));
   }
 
   /** Render the rider's depth from the sun and publish the matrix the world shaders use. */

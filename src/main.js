@@ -24,6 +24,9 @@ import { River } from './world/river.js';
 import { Props } from './world/props.js';
 import { Town } from './world/town.js';
 import { Places } from './world/places.js';
+import { Weather } from './world/weather.js';
+import { WindRings } from './world/windrings.js';
+import { PhotoMode } from './ui/photomode.js';
 import { Sound } from './audio/audio.js';
 import { Gameplay } from './game/index.js';
 import { t, tr, applyDom } from './i18n/index.js';
@@ -35,7 +38,17 @@ const cloudMode = params.get('clouds');
 const useTakram = cloudMode === 'takram';
 const useLegacyClouds = cloudMode === 'legacy';
 const useStylizedClouds = cloudMode !== 'off' && !useTakram && !useLegacyClouds;
-const cloudQuality = cloudMode === 'low' || (cloudMode !== 'high' && params.get('q') === 'low') ? 'low' : 'high';
+const QUALITY_TIERS = ['low', 'balanced', 'high'];
+const QUALITY_CFG = {
+  low:      { dpr: 1.0,  meadow: 'low',      cloud: 'low'  },
+  balanced: { dpr: 1.25, meadow: 'balanced', cloud: 'high' },
+  high:     { dpr: 1.5,  meadow: 'high',     cloud: 'high' },
+};
+let savedQ = null;
+try { savedQ = localStorage.getItem('petalwake.quality'); } catch {}
+const qParam = params.get('q');
+const initQuality = QUALITY_TIERS.includes(qParam) ? qParam : (qParam === 'medium' ? 'balanced' : QUALITY_TIERS.includes(savedQ) ? savedQ : 'balanced');
+const cloudQuality = cloudMode === 'low' ? 'low' : (cloudMode === 'high' ? 'high' : QUALITY_CFG[initQuality].cloud);
 const cloudPreset = params.get('cloudpreset') || 'petalwake';
 applyDom();
 
@@ -61,7 +74,10 @@ const game = {
 };
 window.PW = game;
 
-let maxDpr = Number(params.get('dpr')) || 1.5;
+const dprParam = Number(params.get('dpr'));
+let maxDpr = dprParam || QUALITY_CFG[initQuality].dpr;
+game.quality = initQuality;
+pipeline.setQuality(initQuality);
 function applyFov() {
   // hold the horizontal field of view on very wide screens instead of letting it balloon
   const baseV = game.fov, hLimit = 122;
@@ -110,7 +126,7 @@ async function boot() {
   const propsLoad = Props.load();
   const townLoad = Town.load(renderer);
   const terrain = (game.terrain = await Terrain.load(renderer));
-  terrain.mainView.mesh.renderOrder = 500;
+  terrain.mainView.mesh.renderOrder = 200; // front-to-back: town (50) -> meadow (60..140) -> terrain (200) -> water (220) -> sky (900)
   world.add(terrain.mainView.mesh);
   // The weather for the local clouds and their shadows: where the clouds stand and how high each one
   // is. It needs the land (clouds keep clear of the towns and the high ground) and has to exist
@@ -146,7 +162,7 @@ async function boot() {
   await tick();
 
   setLoad(0.4, t('sowing the meadows…'));
-  const meadow = (game.meadow = new Meadow(terrain, params.get('q') || 'high'));
+  const meadow = (game.meadow = new Meadow(terrain, QUALITY_CFG[initQuality].meadow));
   world.add(meadow.group);
 
   const sky = (game.sky = new Sky());
@@ -204,6 +220,67 @@ async function boot() {
   game.cloudfx = new CloudFX(activeCloudSystem, vortex, fx.sprites);               // mist off the wake, in cloud
   fx.strip = game.strip;
   pipeline.overlay.add(fx.group);
+  // Dynamic weather & time-of-day system (clear / sunset / snow / night / snow_night) + auto flow + 3D GPU snowfall
+  const weather = (game.weather = new Weather({ pipeline, sky, initial: params.get('weather') || 'clear' }));
+  pipeline.overlay.add(weather.snowMesh);
+  game.setWeather = (mode, instant = false) => weather.set(mode, instant);
+  game.setQuality = (tier) => {
+    if (!QUALITY_TIERS.includes(tier)) return game.quality;
+    game.quality = tier;
+    const cfg = QUALITY_CFG[tier];
+    if (!dprParam) maxDpr = cfg.dpr;
+    pipeline.setQuality(tier);
+    meadow.setQuality(cfg.meadow);
+    if (pipeline.clouds?.setQuality) {
+      pipeline.clouds.autoTier = cfg.cloud;
+      pipeline.clouds.setQuality(cfg.cloud);
+    }
+    auto.i = 0;
+    pipeline.scale = 1;
+    resize();
+    try { localStorage.setItem('petalwake.quality', tier); } catch {}
+    const qBtn = $('qualityBtn');
+    if (qBtn) qBtn.textContent = t(`quality.${tier}`);
+    return tier;
+  };
+  const qBtn = $('qualityBtn');
+  if (qBtn) {
+    qBtn.textContent = t(`quality.${initQuality}`);
+    qBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const next = QUALITY_TIERS[(QUALITY_TIERS.indexOf(game.quality) + 1) % QUALITY_TIERS.length];
+      game.setQuality(next);
+      toast(t('quality.changed', { name: t(`quality.${next}`) }));
+    });
+  }
+  const weatherBar = $('weatherBar');
+  if (weatherBar) {
+    weather.onChange((mode) => {
+      for (const btn of weatherBar.querySelectorAll('[data-weather]')) {
+        btn.classList.toggle('active', btn.dataset.weather === mode);
+      }
+    });
+    const autoBtn = $('weatherAuto');
+    weather.onAutoChange((on) => {
+      if (!autoBtn) return;
+      autoBtn.classList.toggle('active', on);
+      autoBtn.setAttribute('aria-pressed', String(on));
+    });
+    weatherBar.addEventListener('click', (e) => {
+      const aBtn = e.target.closest('#weatherAuto');
+      if (aBtn) {
+        e.stopPropagation();
+        const on = weather.toggleAuto();
+        toast(t(on ? 'weather.autoOn' : 'weather.autoOff'));
+        return;
+      }
+      const btn = e.target.closest('[data-weather]');
+      if (!btn) return;
+      e.stopPropagation();
+      const mode = weather.set(btn.dataset.weather, false);
+      toast(t('weather.changed', { name: t(`weather.${mode}`) }));
+    });
+  }
   // the shore: tide lines, what clings to the rocks, and the crabs. Decoration only, so it is loaded
   // on its own: if the module or its assets fail, the game goes on without it.
   const shore = (game.shore = await import('./world/shore.js').then((m) => m.Shore.load(renderer, terrain)).catch((e) => (console.error(e), null)));
@@ -211,6 +288,9 @@ async function boot() {
   const seeds = (game.seeds = new Seeds(terrain, terrain.meta));
   pipeline.overlay.add(seeds.group);
   $('seedTotal').textContent = seeds.total;
+  const windrings = (game.windrings = new WindRings(terrain, terrain.meta, town));
+  pipeline.overlay.add(windrings.overlay);
+  world.add(windrings.worldGroup);
   game.sound = new Sound();
 
   game.input = new Input(canvas);
@@ -224,6 +304,20 @@ async function boot() {
   game.chase.mode = 2;                       // the title screen watches from further back
   game.chase.dist = 14; game.chase.height = 4.2;
   game.gameplay = new Gameplay(game);        // landing pads, deliveries, the kickflip (asleep until game.town exists)
+  game.photo = new PhotoMode(game, {
+    barEl: $('photoBar'),
+    fovEl: $('photoFov'),
+    fovValEl: $('photoFovVal'),
+    shotBtn: $('photoShot'),
+    resetBtn: $('photoReset'),
+    exitBtn: $('photoExit'),
+    toggleBtn: $('photoBtn'),
+    flashEl: $('photoFlash'),
+    onToast: (kind, val) => {
+      if (kind === 'weather') toast(t('weather.changed', { name: t(`weather.${val}`) }));
+      else if (kind === 'saved') toast(t('photo.saved'));
+    },
+  });
 
   resize();
   setLoad(1);
@@ -260,31 +354,30 @@ function start() {
 let last = 0;
 // Adaptive resolution: if the machine cannot hold the frame rate, render fewer pixels rather than
 // drop frames; climb back when there is headroom. Steps are coarse and rare (each one reallocates).
-const SCALES = [1, 0.85, 0.72, 0.6, 0.5];
+const SCALES = [1, 0.88, 0.78, 0.68, 0.58];
 const auto = { i: 0, acc: 0, n: 0, hold: 3, good: 0, slow: 0, fast: 0, on: !params.has('noscale') && !params.has('debug') };
 function autoScale(rawDt) {
   if (!auto.on || rawDt > 0.25) return;          // ignore hitches (tab switches, loading)
   auto.acc += rawDt; auto.n++;
-  if (auto.acc < 1.5) return;
+  if (auto.acc < 2.0) return;
   const avg = auto.acc / auto.n;
   auto.acc = 0; auto.n = 0;
   // how long it has been struggling / how long it has had room, for the cloud tier
-  if (avg > 1 / 48) { auto.slow += 1.5; auto.fast = 0; } else if (avg < 1 / 57) { auto.fast += 1.5; auto.slow = 0; } else { auto.slow = 0; auto.fast = 0; }
+  if (avg > 1 / 46) { auto.slow += 2.0; auto.fast = 0; } else if (avg < 1 / 56) { auto.fast += 2.0; auto.slow = 0; } else { auto.slow = 0; auto.fast = 0; }
   if (auto.hold > 0) { auto.hold--; return; }
   // the clouds come down before the resolution does, and go back up only once it is full again
   const clouds = pipeline.clouds, tier = clouds.autoTier;
-  if (avg > 1 / 48 && clouds.on && tier === 'high' && clouds.quality === 'high') {
-    // three seconds of it, then the clouds come down; the resolution waits until they have
-    if (auto.slow >= 3) { clouds.setQuality('low'); auto.slow = 0; auto.hold = 2; }
+  if (avg > 1 / 46 && clouds.on && tier === 'high' && clouds.quality === 'high') {
+    if (auto.slow >= 4) { clouds.setQuality('low'); auto.slow = 0; auto.hold = 2; }
     return;
   }
   if (clouds.quality !== tier && auto.i === 0 && auto.fast >= 10) { clouds.setQuality(tier); auto.fast = 0; auto.hold = 2; return; }
   let next = auto.i;
-  if (avg > 1 / 48 && auto.i < SCALES.length - 1) next++;
-  else if (avg < 1 / 58 && auto.i > 0 && auto.good++ > 4) next--;
-  if (avg >= 1 / 58) auto.good = 0;
+  if (avg > 1 / 46 && auto.i < SCALES.length - 1) next++;
+  else if (avg < 1 / 57 && auto.i > 0 && auto.good++ > 4) next--;
+  if (avg >= 1 / 57) auto.good = 0;
   if (next !== auto.i) {
-    auto.i = next; auto.hold = 2; auto.good = 0;
+    auto.i = next; auto.hold = 3; auto.good = 0;
     pipeline.scale = SCALES[next];
     resize();
   }
@@ -298,7 +391,15 @@ function frame(now) {
   const dt = Math.min(raw, 0.05);
   last = now;
   autoScale(raw);
-  if (!game.paused) step(dt);
+  if (game.photoMode) {
+    game.weather?.update(dt);
+    game.rider?.syncLighting(game.time);
+    game.photo?.update(dt);
+    applyFov();
+    if (toastTimer > 0 && (toastTimer -= dt) <= 0) $('toast').classList.remove('show');
+  } else if (!game.paused) {
+    step(dt);
+  }
   render(dt);
 }
 
@@ -331,19 +432,35 @@ function autopilot() {
   return pilot;
 }
 
-const _bl = new THREE.Vector3(), _br = new THREE.Vector3();
+const _bl = new THREE.Vector3(), _br = new THREE.Vector3(), _prevPos = new THREE.Vector3();
 const _sp = [0, 0, 0, 0];
 function advance(dt, ctl) {
   const t = game.time;
+  game.weather?.update(dt);
   game.sky.update(t);
   if (!useStylizedClouds) game.cloudfield.update(t); // stylized clouds drive uCloudXform themselves
   const { flight, rider, chase, terrain, wake, fx, vortex } = game;
   const activeClouds = useStylizedClouds ? game.stylized : useLegacyClouds ? game.clouds : null;
+  _prevPos.copy(flight.pos);
   game.gameplay.update(dt, ctl);             // may take the broom over (flight.auto) to land it
   // last step's cloud, for this step's unsteadiness (the cloud is sampled once the camera is placed)
   flight.cloudInside = chase.cloudInside = activeClouds ? activeClouds.inside : 0;
   flight.cloudSkim = activeClouds?.skim || 0;
   flight.update(dt, ctl, t);
+  if (flight.boostImpulse > 0.94 && flight.boosting > 0.1) game.sound?.whoosh?.(0.45);
+  if (flight.waterfallBurst > 0) {
+    game.sound?.whoosh?.(0.85, true);
+    game.sound?.chime?.(7);
+    game.windrings?.triggerSonic?.(flight.pos, flight.fwd, { baseScale: 1.8, growScale: 10.5, dur: 0.65, driftSpeed: flight.speed * 0.2, tint: [0.82, 1.15, 1.35] });
+    const sun = fx.sunTint(rider.sunVis);
+    for (let i = 0; i < 36; i++) {
+      const a = Math.random() * 6.283, sp = 3 + Math.random() * 9;
+      fx.sprites.spawn(flight.pos.x + Math.cos(a) * 1.4, flight.pos.y + (Math.random() - 0.5) * 2, flight.pos.z + Math.sin(a) * 1.4,
+        flight.vel.x * 0.45 + Math.cos(a) * sp, 2 + Math.random() * 6, flight.vel.z * 0.45 + Math.sin(a) * sp, {
+          type: 2, r: 0.92 * sun[0], g: 0.96 * sun[1], b: 1.0 * sun[2], alpha: 0.25, size: 1.4 + Math.random() * 1.8, grow: 4.5, life: 1.1 + Math.random() * 1.1, drag: 1.2, add: 0.35,
+        });
+    }
+  }
   rider.update(dt, t, flight, terrain, activeClouds ? Math.max(activeClouds.inside, activeClouds.riderInside || 0) : 0);
   if (flight.touchdown > 0) fx.slam(flight, flight.touchdown, rider.sunVis);
   // the wake: step the vortex simulation, then let it blow over the ground field
@@ -368,6 +485,7 @@ function advance(dt, ctl) {
   // with the camera where it will be for this frame: is it in cloud?
   if (useStylizedClouds) {
     game.stylized.update(dt, t, flight, camera, vortex);
+    game._cloudsSynced = true;
     U.uCloudVolOn.value = game.stylized.on ? 1 : 0;
   } else {
     game.clouds.update(dt, t, flight, camera, vortex);
@@ -384,29 +502,34 @@ function advance(dt, ctl) {
   rider.group.updateMatrixWorld(true);
   _bl.set(-0.17, -0.02, 1.16).applyMatrix4(rider.group.matrixWorld);
   _br.set(0.17, -0.02, 1.16).applyMatrix4(rider.group.matrixWorld);
-  const trail = THREE.MathUtils.clamp((flight.speed - 34) / 26, 0, 1) * 0.42 + flight.boosting * 0.5;
+  const trail = THREE.MathUtils.clamp((flight.speed - SPEEDS.CRUISE) / (SPEEDS.BOOST - SPEEDS.CRUISE), 0, 1.2) * 0.48 + flight.boosting * 0.52;
   const cloudRibbon = useStylizedClouds ? game.stylized.ribbonBoost : 0;
   fx.updateRibbons(dt, _bl, _br, camera.position, trail, cloudRibbon);
   game.river.update(dt, fx.sprites, camera.position, fx.sunTint(rider.sunVis));
-  // wind seeds
-  const got = game.seeds.update(dt, flight.pos);
+  // wind seeds (swept segment check + speed-scaled pickup radius + tailwind surge on catch!)
+  const got = game.seeds.update(dt, flight.pos, _prevPos, flight.speed);
   if (got) {
     const n = game.seeds.count, total = game.seeds.total;
     game.sound.chime(n - 1);
     terrain.splatAt(got.x, got.z, _sp);
     fx.burst(got.x, got.y, got.z, 90, _sp[1], 0.3 + 0.7 * rider.sunVis, 9);
-    flight.gust = Math.min(1, flight.gust + 0.4);
+    flight.gust = Math.min(1, flight.gust + 0.45);
+    flight.speed = Math.min(SPEEDS.VMAX, flight.speed + 7.5);
+    flight.boostImpulse = Math.max(flight.boostImpulse || 0, 0.55);
     $('seedCount').textContent = n;
     if (n === total) toast(t('every seed caught — the whole island is on the wind'));
     else if (n === 1) toast(t('a wind seed — there are more out there'));
     else if (n % 6 === 0) toast(t('{n} seeds still adrift', { n: total - n }));
   }
   game.places.update(dt, flight, t);
+  game.windrings?.update(dt, t, flight, _prevPos, fx, game.sound, (combo) => {
+    if (combo >= 2 && game.state === 'play') toast(t('ring.combo', { n: combo }));
+  });
   game.town.ambient(dt, fx, camera);
   game.shore?.update(dt, flight, t);
   U.uRider.value.set(flight.pos.x, flight.pos.y, flight.pos.z, flight.speed);
   U.uRiderVel.value.copy(flight.vel);
-  pipeline.params.speed = THREE.MathUtils.clamp((flight.speed - 30) / 45, 0, 1);
+  pipeline.params.speed = THREE.MathUtils.clamp((flight.speed - SPEEDS.CRUISE * 0.9) / (SPEEDS.VMAX - SPEEDS.CRUISE * 0.9), 0, 1);
   game.onStep?.(dt);
 }
 
@@ -417,15 +540,33 @@ function step(dt) {
   input.update(dt);
   if (game.state === 'play') {
     if (input.take('KeyC')) toast(t('camera · {name}', { name: tr(chase.next()) }));
+    if (input.take('KeyV')) {
+      const mode = game.weather.next();
+      toast(t('weather.changed', { name: t(`weather.${mode}`) }));
+    }
     if (input.take('KeyI')) { input.invert = !input.invert; toast(t(input.invert ? 'pitch inverted' : 'pitch normal')); }
-    if (input.take('KeyP')) $('hud').classList.toggle('quiet');
+    if (input.take('KeyP')) {
+      const q = $('hud').classList.toggle('quiet');
+      $('weatherBar')?.classList.toggle('quiet', q);
+    }
     if (input.take('KeyM')) toast(t(game.sound.toggleMute() ? 'sound off' : 'sound on'));
+  } else if (input.take('KeyV')) {
+    const mode = game.weather.next();
+    toast(t('weather.changed', { name: t(`weather.${mode}`) }));
   }
   advance(dt, game.override || (game.state === 'play' ? input : autopilot()));
   applyFov();
   const f = game.flight;
   const activeClouds = useStylizedClouds ? game.stylized : useLegacyClouds ? game.clouds : null;
-  game.sound.update(dt, { speed: f.speed, boosting: f.boosting, contact: game.fx.contact, surface: game.fx.surface, roll: f.roll, shore: Math.max(shoreNear(dt), (game.river.near || 0) * 1.6), agl: f.agl * (game.river.near > 0.2 ? 0.2 : 1), cloud: activeClouds ? Math.max(activeClouds.inside, activeClouds.riderInside || 0) : 0 });
+  game.sound.update(dt, {
+    speed: f.speed, boosting: f.boosting, contact: game.fx.contact, surface: game.fx.surface, roll: f.roll,
+    shore: Math.max(shoreNear(dt), (game.river.near || 0) * 1.6),
+    agl: f.agl * (game.river.near > 0.2 ? 0.2 : 1),
+    cloud: activeClouds ? Math.max(activeClouds.inside, activeClouds.riderInside || 0) : 0,
+    snow: U.uWeather.value.z,
+    fireflies: U.uEnvFX.value.z,
+    overWater: f.overWater,
+  });
   hud(dt);
 }
 
@@ -437,10 +578,12 @@ function render(dt) {
   game.rider.renderShadow(pipeline.reversed);
   game.water.renderReflection(camera, pipeline.size);
   game.terrain.select(game.terrain.mainView, camera);
-  game.meadow.update(camera);
+  game.meadow.update(camera, game.flight?.speed || 0);
+  game.props.update(camera);
   game.town.update(dt, U.uTime.value, camera);
   game.water.update(camera);
-  game.stylized?.updateView(camera);
+  if (game.stylized && !game._cloudsSynced) game.stylized.updateView(camera);
+  game._cloudsSynced = false;
   renderer.info.reset();
   pipeline.render(world, camera, dt);
   game.stats = { calls: renderer.info.render.calls, tris: renderer.info.render.triangles, nodes: game.terrain.mainView.count, ...game.meadow.stats, flakes: game.fx.flakes.count, sprites: game.fx.sprites.count, cloudPuffs: game.cloudfx.count };
@@ -501,8 +644,13 @@ function hud(dt) {
   const step = hudAcc;
   hudAcc = 0;
   const f = game.flight;
-  $('speed').textContent = Math.round(f.speed * 3.6);
-  $('gustFill').style.width = `${Math.round(f.gust * 100)}%`;
+  const speedEl = $('speed');
+  speedEl.textContent = Math.round(f.speed * 3.6);
+  speedEl.parentElement.classList.toggle('fast', f.speed > SPEEDS.BOOST * 0.82 || f.boosting > 0.35);
+  const gustFill = $('gustFill');
+  gustFill.style.width = `${Math.round(f.gust * 100)}%`;
+  gustFill.parentElement.classList.toggle('boosting', f.boosting > 0.2);
+  gustFill.parentElement.classList.toggle('charging', (f.charging || 0) > 0.25);
   // compass to the nearest seed, relative to our heading
   const near = game.seeds.nearest(f.pos);
   const comp = $('compass');

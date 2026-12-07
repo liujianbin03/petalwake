@@ -139,7 +139,7 @@ export class WindFX {
     // right vector (level)
     const rl = Math.hypot(f.x, f.z) || 1;
     const rx = -f.z / rl, rz = f.x / rl;
-    const speedK = clamp(flight.speed / 33, 0.35, 2.4);
+    const speedK = clamp(flight.speed / 42, 0.40, 2.6);
     const sun = uSun(sunVis);
     const lit = 0.25 + 0.75 * sunVis;
 
@@ -158,6 +158,24 @@ export class WindFX {
         return [p.x + rx * lx + (f.x / rl) * bx, p.z + rz * lx + (f.z / rl) * bx, lx];
       };
       if (below === SURF.FLOWERS || below === SURF.GRASS) {
+        const snowK = U.uWeather.value.x;
+        // In snow weather, skimming low kicks up billowing powder-snow plumes & sparkling snow flurries!
+        if (snowK > 0.25) {
+          const sn = this._count(25, 190 * k * snowK, dt);
+          for (let i = 0; i < sn; i++) {
+            const [x, z] = pick(2.8, 4.5, 1.0);
+            const gy = T.heightAt(x, z);
+            if (Math.random() < 0.45) {
+              this.sprites.spawn(x, gy + rand(0.2, 0.9), z, v.x * rand(0.28, 0.65) + rx * rand(-3.5, 3.5), rand(1.0, 4.2), v.z * rand(0.28, 0.65) + rz * rand(-3.5, 3.5), {
+                type: SPR.PUFF, r: 0.92 * sun[0], g: 0.96 * sun[1], b: 1.02 * sun[2], alpha: rand(0.14, 0.28) * snowK, size: rand(0.7, 1.6), grow: rand(3.0, 6.2), life: rand(1.4, 2.8), drag: 1.5, grav: 0.4, add: 0.25, wake: 0.55,
+              });
+            } else {
+              this.sprites.spawn(x, gy + rand(0.15, 0.8), z, v.x * rand(0.35, 0.78) + rx * rand(-4.5, 4.5), rand(1.2, 5.5), v.z * rand(0.35, 0.78) + rz * rand(-4.5, 4.5), {
+                type: SPR.BLOB, r: 0.96 * sun[0], g: 0.98 * sun[1], b: 1.04 * sun[2], alpha: rand(0.45, 0.85) * snowK, size: rand(0.05, 0.14), life: rand(1.2, 2.6), drag: 2.2, grav: 2.2, add: 0.5, wake: 1.0,
+              });
+            }
+          }
+        }
         // they do not come off in a steady stream: the rate surges and slackens, and a good share
         // tear loose in tufts from one spot
         const pulse = 0.4 + 1.2 * (0.5 + 0.5 * Math.sin(t * 6.3 + 3 * Math.sin(t * 1.7))) * (0.6 + 0.4 * Math.sin(t * 2.9 + 1));
@@ -203,8 +221,38 @@ export class WindFX {
             type: SPR.BLOB, r: 1.0 * sun[0], g: 0.96 * sun[1], b: 0.78 * sun[2], alpha: 0.5, size: rand(0.03, 0.07), life: rand(1.5, 3.5), drag: 1.6, grav: 0.4, add: 0.6,
           });
         }
+        // Starlit/dusk meadow fireflies flushed into the vortex wake when skimming over flowers!
+        const ffWake = U.uEnvFX.value.z;
+        if (ffWake > 0.05) {
+          const fn = this._count(27, 66 * k * ffWake, dt);
+          for (let i = 0; i < fn; i++) {
+            const [x, z] = pick(3.6, 5.0, 1.2);
+            const gy = T.heightAt(x, z);
+            const warm = Math.random() < 0.65;
+            this.sprites.spawn(x, gy + rand(0.35, 1.6), z, v.x * rand(0.18, 0.45) + rand(-2.2, 2.2), rand(0.7, 3.2), v.z * rand(0.18, 0.45) + rand(-2.2, 2.2), {
+              type: SPR.BLOB, r: warm ? 1.75 : 1.05, g: warm ? 1.38 : 1.65, b: warm ? 0.34 : 0.44,
+              alpha: rand(0.75, 1.0) * ffWake, size: rand(0.10, 0.21), life: rand(2.4, 5.0), drag: 2.0, grav: -0.22, add: 1.0, wake: 1.0,
+            });
+          }
+        }
       } else if (below === SURF.WATER) {
         const sy = flight.surfaceY;
+        const bioK = U.uEnvFX.value.w;
+        // Starlit Blue Tears bioluminescent spray pearls kicked up when skimming the sea at night!
+        if (bioK > 0.08) {
+          const bn = this._count(28, 165 * k * bioK, dt);
+          for (let i = 0; i < bn; i++) {
+            const side = Math.random() < 0.5 ? -1 : 1;
+            const lat = side * rand(0.1, 1.5 + flight.agl * 0.20);
+            const back = rand(-0.6, 3.0);
+            const x = p.x + rx * lat - (f.x / rl) * back, z = p.z + rz * lat - (f.z / rl) * back;
+            const b = rand(0.75, 1.25);
+            this.sprites.spawn(x, sy + rand(0.05, 0.42), z, v.x * rand(0.35, 0.72) + rx * side * rand(1.2, 6.2), rand(1.0, 5.2), v.z * rand(0.35, 0.72) + rz * side * rand(1.2, 6.2), {
+              type: SPR.BLOB, r: 0.10 * b, g: 0.84 * b, b: 1.55 * b, alpha: rand(0.55, 0.90) * bioK, size: rand(0.042, 0.105), life: rand(0.80, 1.8),
+              drag: rand(4.5, 11.0), grav: 3.4, add: 1.0, wake: 1.0,
+            });
+          }
+        }
         // rooster tails: two sheets thrown up and out to either side
         let n = this._count(2, 620 * k, dt);
         for (let i = 0; i < n; i++) {
@@ -394,10 +442,30 @@ export class WindFX {
       }
     }
 
-    // ---- speed streaks in the air ahead
+    // ---- ambient fireflies: warm golden & lime lantern-bugs drifting lazily above meadows at night and dusk
+    const ffAmb = U.uEnvFX.value.z;
+    if (ffAmb > 0.05 && flight.agl < 85) {
+      const altK = clamp(1 - (flight.agl - 12) / 72, 0.15, 1.0);
+      const n = this._count(26, 92 * ffAmb * altK, dt);
+      for (let i = 0; i < n; i++) {
+        const a = rand(6.2831853), r = rand(3, 54);
+        const x = p.x + Math.cos(a) * r + f.x * 16, z = p.z + Math.sin(a) * r + f.z * 16;
+        const s = this.classify(x, z, sp);
+        if (s !== SURF.FLOWERS && s !== SURF.GRASS) continue;
+        const gy = T.heightAt(x, z);
+        const warm = Math.random() < 0.68;
+        const pulse = rand(0.95, 1.5);
+        this.sprites.spawn(x, gy + rand(0.45, 5.4), z, rand(-0.9, 0.9), rand(0.14, 0.72), rand(-0.9, 0.9), {
+          type: SPR.BLOB, r: (warm ? 1.65 : 1.02) * pulse, g: (warm ? 1.32 : 1.60) * pulse, b: (warm ? 0.30 : 0.42) * pulse,
+          alpha: rand(0.65, 1.0) * ffAmb, size: rand(0.10, 0.22), life: rand(3.4, 7.0), drag: 1.8, grav: -0.10, add: 1.0, wind: 0.35, wake: 0.9,
+        });
+      }
+    }
+
+    // ---- speed streaks in the air ahead (kicks in crisply above cruise, intensifies through boost & canyon dives)
     {
-      const sk = clamp((flight.speed - 36) / 30, 0, 1.4);
-      const n = this._count(10, 70 * sk, dt);
+      const sk = clamp((flight.speed - 48) / 42, 0, 1.65) + (flight.boostImpulse || 0) * 0.45;
+      const n = this._count(10, 76 * sk, dt);
       for (let i = 0; i < n; i++) {
         const a = rand(6.2831853), r = rand(2.2, 11);
         const d = rand(18, 60);
@@ -494,7 +562,12 @@ export class WindFX {
         continue;
       }
       const gy = T.heightAt(x, z);
-      if (s === SURF.FLOWERS && Math.random() < (0.3 + sp[0] * 0.7) * this._petalsLeft(x, z)) this._petal(x, gy + rand(0.4, 0.9), z, vx, vy, vz, sp[1], lit);
+      const snowK = U.uWeather.value.x;
+      if (snowK > 0.35 && Math.random() < 0.72 * snowK) {
+        this.sprites.spawn(x, gy + rand(0.2, 0.8), z, vx * 1.1, vy * 1.25, vz * 1.1, {
+          type: i & 1 ? SPR.PUFF : SPR.BLOB, r: 0.94 * sun[0], g: 0.97 * sun[1], b: 1.02 * sun[2], alpha: i & 1 ? 0.26 : 0.72, size: i & 1 ? rand(0.9, 1.8) : rand(0.06, 0.16), grow: i & 1 ? 4.8 : 0, life: rand(1.4, 2.8), drag: 1.6, grav: i & 1 ? 0.5 : 2.6, add: 0.35, wake: 0.6,
+        });
+      } else if (s === SURF.FLOWERS && Math.random() < (0.3 + sp[0] * 0.7) * this._petalsLeft(x, z)) this._petal(x, gy + rand(0.4, 0.9), z, vx, vy, vz, sp[1], lit);
       else if (s === SURF.FLOWERS || s === SURF.GRASS) this._leaf(x, gy + rand(0.2, 0.5), z, vx, vy, vz, lit, Math.random() < 0.3);
       else if (i % 3 === 0) this._pebble(x, gy + 0.08, z, vx, vy * 1.5, vz, lit, s === SURF.SAND);
       else if (i % 3 === 1) this._wisp(x, gy + 0.25, z, vx, vy * 0.5, vz, sun, s === SURF.SAND);

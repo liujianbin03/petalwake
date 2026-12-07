@@ -142,22 +142,24 @@ export class ChaseCamera {
     this.yaw = dampAngle(this.yaw, f.yaw + this.orbit, m.lag, dt);
     this.pitch = damp(this.pitch, f.pitch * 0.86 + this.orbitPitch, m.lag * 0.9, dt);
     this.roll = damp(this.roll, f.roll * m.roll, 4.2, dt);
-    const sk = Math.max(0, (f.speed - 33) / 30);
-    let zoom = 1 + 0.16 * f.boosting + sk * 0.5 / m.dist;
+    const { SLOW, CRUISE, BOOST, VMAX } = SPEEDS, v = f.speed;
+    const sk = Math.max(0, (v - CRUISE) / Math.max(BOOST - CRUISE, 1));
+    const kick = f.boostImpulse || 0;
+    let zoom = 1 + 0.15 * f.boosting + 0.07 * kick + sk * 0.55 / m.dist;
     if (m.zoom) {
-      const { SLOW, CRUISE, BOOST } = SPEEDS, v = f.speed;
       if (v < CRUISE) {
-        const t = Math.min(1, (CRUISE - v) / (CRUISE - SLOW));
+        const t = Math.min(1, (CRUISE - v) / Math.max(CRUISE - SLOW, 1));
         zoom = 1 - (1 - m.zoom[0]) * t * t * (3 - 2 * t);
       } else {
         // (keeps easing out past boost speed, in a dive)
-        zoom = 1 + (m.zoom[1] - 1) * (1 - Math.exp(-(v - CRUISE) / 22)) / (1 - Math.exp(-(BOOST - CRUISE) / 22));
+        const span = Math.max(BOOST - CRUISE, 1) * 0.75;
+        zoom = 1 + (m.zoom[1] - 1) * (1 - Math.exp(-(v - CRUISE) / span)) / (1 - Math.exp(-(BOOST - CRUISE) / span)) + 0.08 * kick;
       }
     }
-    this.dist = damp(this.dist, m.dist * zoom, 2.4, dt);
+    this.dist = damp(this.dist, m.dist * zoom, 2.8, dt);
     // rise and sink with the distance so the broom stays framed the same way
-    this.height = damp(this.height, m.height * (0.4 + 0.6 * zoom), 2.4, dt);
-    this.fov = damp(this.fov, m.fov + 11 * Math.min(sk, 1.3) + 7 * f.boosting, 2.6, dt);
+    this.height = damp(this.height, m.height * (0.4 + 0.6 * zoom), 2.8, dt);
+    this.fov = damp(this.fov, m.fov + 12 * Math.min(sk, 1.45) + 6.5 * f.boosting + 3.2 * kick, 3.0, dt);
 
     const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
     const dx = Math.sin(this.yaw) * cp, dy = sp, dz = -Math.cos(this.yaw) * cp;
@@ -175,14 +177,14 @@ export class ChaseCamera {
     const floor = surfaceAt(p.x, p.z) + 0.45;
     if (p.y < floor) p.y = floor;
 
-    // shake: a fine buzz at speed plus a kick on impact
-    this.shake = damp(this.shake, 0.012 * sk + 0.035 * f.boosting + f.bump * 0.22, 8, dt);
+    // shake: a fine buzz at speed plus a kick on boost/impact
+    this.shake = damp(this.shake, 0.011 * Math.min(sk, 1.5) + 0.032 * f.boosting + 0.028 * kick + f.bump * 0.22, 8, dt);
     const s = this.shake;
     p.x += (Math.sin(time * 37.1) + Math.sin(time * 61.7)) * 0.5 * s;
     p.y += (Math.sin(time * 43.3 + 1) + Math.sin(time * 71.9)) * 0.5 * s;
     // in cloud: a fine unsteadiness on top of it, more of it at speed; off while the landing camera circles
     const ci = this.cloudInside;
-    const st = Math.min(1, Math.max(0, (f.speed / 60 - 0.3) / 0.6));
+    const st = Math.min(1, Math.max(0, (f.speed / VMAX - 0.22) / 0.65));
     const want = ci > 0.05 && !this.cine.on ? ci * (0.35 + 0.65 * st * st * (3 - 2 * st)) : 0;
     this.cloudK = damp(this.cloudK, want, 3, dt);
     const cq = this.cloudK;

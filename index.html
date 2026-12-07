@@ -16,6 +16,33 @@
 <body>
 <canvas id="view"></canvas>
 
+<div id="weatherBar" class="weather-bar" role="group" aria-label="天气切换">
+  <button type="button" data-weather="clear" class="active" data-i18n="weather.clear">晴日</button>
+  <button type="button" data-weather="sunset" data-i18n="weather.sunset">黄昏</button>
+  <button type="button" data-weather="snow" data-i18n="weather.snow">飘雪</button>
+  <button type="button" data-weather="night" data-i18n="weather.night">星夜</button>
+  <button type="button" data-weather="snow_night" data-i18n="weather.snow_night">雪夜</button>
+  <span class="weather-sep" aria-hidden="true"></span>
+  <button type="button" id="weatherAuto" class="weather-icon" title="自动昼夜流转" data-i18n-title="weather.autoTitle" aria-pressed="false"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>
+  <button type="button" id="photoBtn" class="weather-icon" title="定格拍照模式 (F)" data-i18n-title="photo.title" aria-pressed="false"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
+  <span class="weather-sep" aria-hidden="true"></span>
+  <button type="button" id="qualityBtn" class="weather-qual" title="点击切换画质档位" data-i18n-title="quality.title">均衡</button>
+  <kbd class="weather-key">V</kbd>
+</div>
+
+<div id="photoFlash" class="photo-flash" aria-hidden="true"></div>
+<div id="photoBar" class="photo-bar" hidden>
+  <span class="photo-hint" data-i18n="photo.hint">左键旋转 · 滚轮缩放 · 右键升降</span>
+  <label class="photo-fov">
+    <span data-i18n="photo.fov">焦距</span>
+    <input id="photoFov" type="range" min="28" max="96" value="56">
+    <span id="photoFovVal">56°</span>
+  </label>
+  <button type="button" id="photoReset" class="photo-act" title="复位构图 (R)" data-i18n="photo.reset">复位</button>
+  <button type="button" id="photoShot" class="photo-shot" data-i18n="photo.shot">保存高清 PNG</button>
+  <button type="button" id="photoExit" class="photo-act" data-i18n="photo.exit">返回飞行 <kbd>F</kbd></button>
+</div>
+
 <div id="hud" hidden>
   <div class="hud-tl">
     <div class="seeds"><span class="seeds-icon"></span><span id="seedCount">0</span><span class="seeds-of">/ <span id="seedTotal">0</span></span>
@@ -36,8 +63,8 @@
   </div>
   <div class="prompt" id="prompt"></div>
   <div class="card" id="card"><div class="card-kicker" id="cardKicker"></div><div class="card-name" id="cardName"></div><div class="card-sub" id="cardSub"></div></div>
-  <div class="toast" id="toast"></div>
 </div>
+<div class="toast" id="toast"></div>
 
 <div id="title">
   <div class="title-inner">
@@ -52,7 +79,7 @@
       <div data-i18n="keys.gust"><kbd>Shift</kbd> ride the gust</div>
       <div data-i18n="keys.ease"><kbd>Space</kbd> ease up</div>
       <div data-i18n="keys.mouse"><kbd>Mouse</kbd> steer · <kbd>C</kbd> camera · <kbd>I</kbd> invert pitch</div>
-      <div data-i18n="keys.hud"><kbd>P</kbd> hide HUD · <kbd>M</kbd> mute · <kbd>J</kbd> journal</div>
+      <div data-i18n="keys.hud"><kbd>P</kbd> hide HUD · <kbd>M</kbd> mute · <kbd>J</kbd> journal · <kbd>V</kbd> weather · <kbd>F</kbd> photo</div>
     </div>
   </div>
   <select id="lang" aria-label="Language"></select>

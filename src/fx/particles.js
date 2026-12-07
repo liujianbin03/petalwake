@@ -148,7 +148,8 @@ export class Flakes {
         }
       `,
       side: THREE.DoubleSide,
-      alphaToCoverage: true,
+      transparent: true,
+      depthWrite: false,
     });
     this.mesh = new THREE.Mesh(g, this.material);
     this.mesh.frustumCulled = false;

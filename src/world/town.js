@@ -42,6 +42,7 @@ export class Town {
       ]);
       town._add(meta, buf);
     }));
+    town._buildLampGlows();
     return town;
   }
 
@@ -93,7 +94,7 @@ export class Town {
     const mesh = new THREE.Mesh(g, this.material);
     mesh.position.fromArray(m.center);
     mesh.scale.set(m.extent[0] / 32767, m.extent[1] / 32767, m.extent[2] / 32767);
-    mesh.renderOrder = 290;
+    mesh.renderOrder = 50;
     return mesh;
   }
 
@@ -137,6 +138,74 @@ export class Town {
     for (const so of meta.solids || []) this.solids.push({ ...so, x1: so.x0 + so.nx * so.cell, z1: so.z0 + so.nz * so.cell, grid: new Uint16Array(buf, so.offset, so.nx * so.nz) });
     this.towns.push(t);
     this.group.add(tg);
+  }
+
+  /** Warm glowing halos for all 228 baked town & cottage streetlamps — wakes softly at night! */
+  _buildLampGlows() {
+    if (!this.lamps.length) return;
+    const n = this.lamps.length;
+    const g = new THREE.InstancedBufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, -1, 1, 0, 1, 1, 0]), 3));
+    g.setIndex([0, 1, 2, 1, 3, 2]);
+    const data = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) {
+      const l = this.lamps[i];
+      data[i * 4] = l.pos.x; data[i * 4 + 1] = l.pos.y; data[i * 4 + 2] = l.pos.z; data[i * 4 + 3] = l.strength || 1.0;
+    }
+    g.setAttribute('iLamp', new THREE.InstancedBufferAttribute(data, 4));
+    g.instanceCount = n;
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { ...shared('uTime', 'uWeather', 'uCamPos') },
+      vertexShader: /* glsl */`
+        precision highp float;
+        attribute vec4 iLamp;
+        uniform float uTime;
+        uniform vec4 uWeather;
+        varying vec2 vUv;
+        varying float vStr;
+        varying float vDist;
+        void main(){
+          float night = uWeather.w;
+          if (night < 0.01) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+          vec3 c = iLamp.xyz;
+          vec4 mv = viewMatrix * vec4(c, 1.0);
+          vDist = -mv.z;
+          float ph = c.x * 0.43 + c.z * 0.37;
+          float flicker = 0.94 + 0.06 * sin(uTime * 3.8 + ph) * sin(uTime * 1.7 + ph * 1.3);
+          float sz = (2.2 + 0.85 * iLamp.w) * (1.0 + min(max(vDist, 0.0), 1400.0) * 0.0042);
+          mv.xy += position.xy * sz;
+          vUv = position.xy;
+          vStr = iLamp.w * night * flicker;
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: /* glsl */`
+        precision highp float;
+        varying vec2 vUv;
+        varying float vStr;
+        varying float vDist;
+        void main(){
+          float r = length(vUv);
+          if (r > 1.0) discard;
+          float core = exp(-r * r * 36.0) * 2.2;
+          float halo = exp(-r * r * 4.8) * 0.58;
+          float fade = smoothstep(2.0, 6.0, vDist) * (1.0 - 0.65 * smoothstep(900.0, 2600.0, vDist));
+          float v = (core + halo) * (1.0 - smoothstep(0.72, 1.0, r)) * vStr * fade;
+          vec3 col = mix(vec3(1.0, 0.62, 0.24), vec3(1.0, 0.88, 0.62), smoothstep(0.5, 0.0, r));
+          gl_FragColor = vec4(col * v * 1.45, v);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(g, mat);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 320;
+    this.lampMesh = mesh;
+    this.group.add(mesh);
   }
 
   /** Draw each town's depth from the sun, once: the sun stands still, and so do the buildings. */
@@ -217,16 +286,23 @@ export class Town {
   ambient(dt, fx, camera) {
     if (!fx || !fx.sprites) return;
     const p = camera.position;
+    const nightK = U.uWeather.value.y;
+    const sunsetK = U.uEnvFX.value.x;
+    const snowK = U.uWeather.value.x;
     for (const s of this.smokes) {
       const d2 = s.pos.distanceToSquared(p);
-      if (d2 > 380 * 380) continue;
-      s.t -= dt * (d2 < 160 * 160 ? 1 : 0.5);
+      if (d2 > 420 * 420) continue;
+      s.t -= dt * (d2 < 170 * 170 ? 1 : 0.5) * (1 + snowK * 0.35 + nightK * 0.25);
       if (s.t > 0) continue;
-      s.t = 0.30 + Math.random() * 0.25;
+      s.t = 0.28 + Math.random() * 0.24;
       const g = 0.62 + Math.random() * 0.2;
+      // Warm apricot twilight smoke, cozy silver-amber hearth smoke at night/snow!
+      const r = g * (1.0 + sunsetK * 0.24 - nightK * 0.22);
+      const gr = g * (0.985 + sunsetK * 0.04 - nightK * 0.24);
+      const b = g * (0.96 - sunsetK * 0.14 - nightK * 0.12);
       fx.sprites.spawn(s.pos.x + (Math.random() - 0.5) * 0.12, s.pos.y, s.pos.z + (Math.random() - 0.5) * 0.12,
-        (Math.random() - 0.5) * 0.25, 0.9 + Math.random() * 0.5, (Math.random() - 0.5) * 0.25,
-        { type: SPR.PUFF, r: g, g: g * 0.985, b: g * 0.96, alpha: 0.20 * s.strength, size: 0.38, grow: 2.3 + Math.random() * 1.2, life: 5 + Math.random() * 3.5, drag: 0.5, grav: -0.05, wind: 0.55 });
+        (Math.random() - 0.5) * 0.25, 0.95 + Math.random() * 0.55, (Math.random() - 0.5) * 0.25,
+        { type: SPR.PUFF, r, g: gr, b, alpha: (0.20 + 0.07 * Math.max(nightK, snowK)) * s.strength, size: 0.40, grow: 2.4 + Math.random() * 1.2, life: 5.4 + Math.random() * 3.5, drag: 0.5, grav: -0.06, wind: 0.55, add: nightK * 0.15 });
     }
   }
 
@@ -354,6 +430,20 @@ void main(){
     alb = vec3(0.035, 0.16, 0.17); rough = 0.06; glass = 0.6;
   }
   float ao = vInfo.y;
+  float snowK = uWeather.x;
+  float nightK = uWeather.y;
+  float cityGlow = uWeather.w;
+
+  // Cozy winter snow blanket settling over town roofs, parapets, ledges & stone walks
+  float roofSnow = 0.0;
+  if (snowK > 0.002 && glass < 0.1 && glow < 0.1 && metal < 0.5) {
+    float sn = ntex(vWorld.xz * 2.2 + vWorld.y * 0.6).r;
+    roofSnow = smoothstep(0.36, 0.72, N.y + (sn - 0.5) * 0.22) * snowK * (0.78 + 0.22 * ao);
+    vec3 snowCol = mix(vec3(0.80, 0.86, 0.94), vec3(0.96, 0.98, 1.0), sn);
+    alb = mix(alb, snowCol, roofSnow * 0.90);
+    rough = mix(rough, 0.48, roofSnow);
+  }
+
   vec4 light = texture(uLightTex, worldUV(vWorld.xz));
   float sunVis = light.r * cloudShadow(vWorld.xz, uTime) * townShadow(vWorld, N) * riderShadow(vWorld);
   float ndl = dot(N, uSunDir);
@@ -361,6 +451,8 @@ void main(){
   // sky from above, the warm street and the neighbours' sunlit walls from below and the sides
   vec3 amb = mix(uAmbGround, uAmbSky, N.y * 0.5 + 0.5) * 1.12;
   amb += uSunColor * vec3(0.20, 0.17, 0.12) * 0.30 * saturate(0.75 - N.y * 0.75) * light.g;
+  // Subtle warm streetlamp bounce lighting town facades from below at night
+  amb += vec3(0.14, 0.085, 0.036) * cityGlow * saturate(0.85 - N.y * 0.8) * (0.45 + 0.55 * ao);
   amb *= mix(0.42, 1.0, ao);
   vec3 col = alb * (uSunColor * dif * sunVis * mix(0.80, 1.0, ao) + amb);
   // highlights: a sheen on slate and glass, a glint on metal
@@ -377,7 +469,18 @@ void main(){
     vec3 sky = skyBase(normalize(vec3(R.x, abs(R.y) * 0.8 + 0.08, R.z)));
     col += sky * mix(0.10 + 0.55 * fres, 0.30, metal) * mix(vec3(1.0), alb, metal) * mix(0.5, 1.0, ao) * max(glass, metal);
   }
-  col += vec3(1.0, 0.70, 0.36) * glow * 2.4;
+  // Cozy warm home windows lighting up across Larkhaven, Cairnwick & meadow cottages at night!
+  if (mat == 14 && cityGlow > 0.01) {
+    vec3 wid = floor(vWorld * 0.36);
+    float wh = hash13(wid + vec3(3.1, 7.7, 13.3));
+    float litWin = smoothstep(0.24, 0.34, wh); // ~72% of windows warmly lit
+    float warmth = hash13(wid + vec3(41.2, 19.7, 5.3));
+    vec3 winCol = mix(vec3(1.0, 0.54, 0.20), vec3(1.0, 0.82, 0.42), warmth);
+    float gentleBreath = 0.94 + 0.06 * sin(uTime * 1.4 + wh * 40.0);
+    col += winCol * litWin * cityGlow * (2.6 + 1.4 * warmth) * gentleBreath;
+  }
+  // Streetlamps blaze warmly at night
+  col += vec3(1.0, 0.70, 0.34) * glow * mix(2.4, 6.8, cityGlow);
   col = applyAtmosphere(col, vWorld);
   gl_FragColor = vec4(col, 1.0);
 }

@@ -14,6 +14,7 @@ export class Sound {
     this.muted = false;
     this.t = 0;
     this.gust = 0;
+    this._cricketT = 0.6;
   }
 
   start() {
@@ -72,6 +73,11 @@ export class Sound {
     this.surfF = band('lowpass', 520, 0.4);
     this.surfG = gain(0);
     noise(0.83).connect(this.surfF).connect(this.surfG).connect(out);
+
+    // crisp snow-breeze crystalline air whisper (only audible during snowfall)
+    this.snowF = band('bandpass', 3900, 1.1);
+    this.snowG = gain(0);
+    noise(1.47).connect(this.snowF).connect(this.snowG).connect(out);
 
     // reverb for the chimes: exponentially decaying noise
     const irLen = ctx.sampleRate * 3.2;
@@ -179,6 +185,66 @@ export class Sound {
     [587.33, 659.25, 739.99, 880.0, 1174.66].forEach((f, i) => this._bell(f, t0 + i * 0.07, i === 4 ? 0.12 : 0.07, i === 4 ? 2.2 : 0.7));
   }
 
+  /** High-speed sonic vapor-cone shock: punchy low air-pressure thump + crisp supersonic rush. */
+  sonicBoom() {
+    if (!this.ctx || this.muted || !this.noiseBuf) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    // Deep short pressure punch
+    const o = ctx.createOscillator(), og = ctx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(165, t);
+    o.frequency.exponentialRampToValueAtTime(44, t + 0.24);
+    og.gain.setValueAtTime(0.0001, t);
+    og.gain.linearRampToValueAtTime(0.32, t + 0.012);
+    og.gain.exponentialRampToValueAtTime(0.0005, t + 0.34);
+    o.connect(og).connect(this.master);
+    o.start(t); o.stop(t + 0.38);
+
+    // Swept broadband air rip
+    const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+    s.buffer = this.noiseBuf; s.loop = true;
+    f.type = 'bandpass'; f.Q.value = 0.65;
+    f.frequency.setValueAtTime(750, t);
+    f.frequency.exponentialRampToValueAtTime(3400, t + 0.14);
+    f.frequency.exponentialRampToValueAtTime(620, t + 0.56);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.46, t + 0.045);
+    g.gain.exponentialRampToValueAtTime(0.0005, t + 0.58);
+    s.connect(f).connect(g).connect(this.master);
+    s.start(t, Math.random() * 3); s.stop(t + 0.62);
+  }
+
+  /** Passing through a wind-current ring: rising pentatonic duet chord + breezy surge. */
+  ringChime(combo = 1) {
+    if (!this.ctx || this.muted) return;
+    const t0 = this.ctx.currentTime;
+    const scale = [293.66, 329.63, 369.99, 440.0, 493.88, 587.33, 659.25, 739.99, 880.0, 987.77, 1174.66, 1318.51];
+    const idx = Math.max(0, Math.min(scale.length - 1, combo - 1));
+    const root = scale[idx];
+    this._bell(root, t0, 0.13, 2.2);
+    this._bell(root * 1.5, t0 + 0.055, 0.085, 1.8);
+    if (combo >= 3) this._bell(root * 2.0, t0 + 0.11, 0.055, 1.6);
+    this.whoosh(0.55, false);
+  }
+
+  /** Delicate nocturnal meadow cricket chirp (very soft, short, reverb-washed). */
+  _cricket(amp) {
+    if (!this.ctx || this.muted) return;
+    const ctx = this.ctx, t0 = ctx.currentTime;
+    const freq = 4150 + Math.random() * 520;
+    const pulses = 3 + ((Math.random() * 2) | 0);
+    for (let i = 0; i < pulses; i++) {
+      const t = t0 + i * 0.052;
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine'; o.frequency.value = freq + (i & 1) * 45;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(amp, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.038);
+      o.connect(g); g.connect(this.rev);
+      o.start(t); o.stop(t + 0.045);
+    }
+  }
+
   toggleMute() {
     this.muted = !this.muted;
     if (this.ctx) this.master.gain.setTargetAtTime(this.muted ? 0 : 0.9, this.ctx.currentTime, 0.2);
@@ -191,7 +257,7 @@ export class Sound {
     if (!ctx) return;
     this.t += dt;
     const t = ctx.currentTime, k = 0.12;
-    const v = Math.min(s.speed / 90, 1);
+    const v = Math.min(s.speed / 126, 1);
     // gusts wander
     this.gust += (Math.sin(this.t * 0.37) * 0.5 + Math.sin(this.t * 0.83 + 1.7) * 0.3 + Math.sin(this.t * 1.9) * 0.2 - this.gust) * Math.min(1, dt * 2);
     const g = 1 + this.gust * 0.28;
@@ -218,5 +284,21 @@ export class Sound {
     // the sea breathes
     const swell = 0.6 + 0.4 * Math.sin(this.t * 0.55);
     this.surfG.gain.setTargetAtTime(0.22 * s.shore * swell * Math.max(0, 1 - s.agl / 260) * (1 - 0.6 * cloud), t, 0.4);
+
+    // winter snowfall breeze: subtle high airy frost whisper during snow / snow_night
+    const snowK = s.snow || 0;
+    this.snowG.gain.setTargetAtTime(0.055 * snowK * (0.65 + 0.35 * g) * (1 - 0.5 * cloud), t, 0.5);
+
+    // serene starry-night meadow crickets: only audible when gliding low over grass/flowers on clear nights
+    const nightMeadow = (s.fireflies || 0) * (s.overWater ? 0 : 1) * Math.max(0, 1 - s.agl / 58) * Math.max(0, 1 - v * 0.75);
+    if (nightMeadow > 0.12) {
+      this._cricketT -= dt;
+      if (this._cricketT <= 0) {
+        this._cricketT = 0.55 + Math.random() * 1.15;
+        this._cricket(0.011 * nightMeadow * (0.7 + Math.random() * 0.6));
+      }
+    } else {
+      this._cricketT = Math.min(this._cricketT, 0.4);
+    }
   }
 }

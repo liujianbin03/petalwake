@@ -185,8 +185,8 @@ function bakePuffAtlas(renderer) {
 
 // ------------------------------------------------------------------ Cloud Composition
 const HERO_CLOUDS = [
-  // Mount Wren summit cap (anchored, gently embracing the peak)
-  { kind: 'cap', anchor: true, x: 935, z: -25, base: 390, rx: 320, ry: 170, rz: 340, puffs: 30, rot: 0.15, density: 0.96 },
+  // Mount Wren summit collar (anchored, drifting gracefully around the upper shoulder so the peak gleams above)
+  { kind: 'cap', anchor: true, x: 965, z: -45, base: 408, rx: 335, ry: 155, rz: 355, puffs: 30, rot: 0.18, density: 0.94 },
 
   // Playable 3-cloud coastal fly-through chain off the south bay (easy, joyful consecutive cloud-carving run!)
   { kind: 'low', anchor: false, x: -760, z: 1280, base: 108, rx: 185, ry: 92, rz: 158, puffs: 26, rot: -0.35, density: 0.95 },
@@ -477,9 +477,11 @@ void main() {
   vec3 puffWorldN = normalize(vCamRight * nXY.x + vCamUp * nXY.y + vCamFwd * nZ);
   vec3 N = normalize(mix(macroN, puffWorldN, 0.54));
 
-  // ---- Ghibli / Kiki summer cumulus lighting
-  float ndl = dot(N, uSunDir);
-  float macroSun = dot(macroN, uSunDir);
+  // ---- Ghibli / Kiki summer cumulus lighting (tracks low setting sun at sunset & full moon at night!)
+  vec3 sunsetDir = normalize(vec3(uSunDir.x, 0.145, uSunDir.z));
+  vec3 lightDir = normalize(mix(mix(uSunDir, sunsetDir, uEnvFX.x), uMoonDir, uWeather.y));
+  float ndl = dot(N, lightDir);
+  float macroSun = dot(macroN, lightDir);
   float wrap = clamp(ndl * 0.56 + 0.48, 0.0, 1.0);
   float macroWrap = clamp(macroSun * 0.56 + 0.48, 0.0, 1.0);
 
@@ -495,35 +497,59 @@ void main() {
   float tSun = smoothstep(0.40, 0.78, lit);
   float tCrown = smoothstep(0.70, 0.98, lit);
 
-  vec3 skyShadow = mix(uAmbSky * 1.05, vec3(0.36, 0.54, 0.86), 0.62);
-  vec3 deepShade = mix(vec3(0.84, 0.90, 0.98), skyShadow, uShadowDepth);
+  float snowK = uWeather.x;
+  float nightK = uWeather.y;
+  float sunsetK = uEnvFX.x;
+
+  // Daytime Ghibli summer cumulus (100% preserved when clear!) -> sunset golden-peach clouds -> winter snow -> moonlit night
+  vec3 skyShadow = mix(uAmbSky * 1.05, vec3(0.36, 0.54, 0.86), 0.62 * (1.0 - nightK) * (1.0 - sunsetK));
+  vec3 dayDeep = mix(vec3(0.84, 0.90, 0.98), skyShadow, uShadowDepth);
   float underMask = (1.0 - crown) * clamp(-macroN.y * 0.75 + 0.40, 0.0, 1.0);
-  deepShade += (uAmbGround * 0.34 + vec3(0.04, 0.17, 0.21)) * underMask * 0.44;
+  dayDeep += (uAmbGround * 0.34 + vec3(0.04, 0.17, 0.21)) * underMask * 0.44;
+  dayDeep = mix(dayDeep, vec3(0.46, 0.54, 0.66), snowK * 0.48);
 
-  vec3 midTone = vec3(1.06, 1.12, 1.22);
-
+  vec3 dayMid = mix(vec3(1.06, 1.12, 1.22), vec3(0.92, 0.98, 1.08), snowK * 0.45);
   vec3 sunTint = mix(vec3(1.0), normalize(uSunColor + 0.001) * 1.732, 0.24 * uWarmth);
-  vec3 sunlit = vec3(1.94, 1.92, 1.88) * sunTint;
-  vec3 peakLit = vec3(2.38, 2.34, 2.24) * sunTint;
+  vec3 daySunlit = mix(vec3(1.94, 1.92, 1.88) * sunTint, vec3(1.38, 1.44, 1.54), snowK * 0.52);
+  vec3 dayPeak = mix(vec3(2.38, 2.34, 2.24) * sunTint, vec3(1.66, 1.72, 1.82), snowK * 0.55);
+
+  // Kiki / Porco Rosso golden-hour sunset cloud palette: twilight lavender belly, warm coral-peach mid, blazing gold crown!
+  dayDeep   = mix(dayDeep,   vec3(0.28, 0.21, 0.38), sunsetK);
+  dayMid    = mix(dayMid,    vec3(0.96, 0.54, 0.44), sunsetK);
+  daySunlit = mix(daySunlit, vec3(1.92, 1.05, 0.56), sunsetK);
+  dayPeak   = mix(dayPeak,   vec3(2.48, 1.62, 0.86), sunsetK);
+
+  // Serene moonlit night palette: translucent midnight-indigo belly, cool silver-slate flanks, crisp moonlight crown
+  vec3 nightDeep = mix(vec3(0.046, 0.078, 0.175), vec3(0.068, 0.102, 0.205), snowK);
+  vec3 nightMid  = mix(vec3(0.112, 0.168, 0.315), vec3(0.138, 0.195, 0.320), snowK);
+  vec3 nightSun  = mix(vec3(0.265, 0.360, 0.575), vec3(0.255, 0.335, 0.515), snowK);
+  vec3 nightPeak = mix(vec3(0.450, 0.575, 0.840), vec3(0.395, 0.495, 0.720), snowK);
+
+  vec3 deepShade = mix(dayDeep, nightDeep, nightK);
+  vec3 midTone   = mix(dayMid,  nightMid,  nightK);
+  vec3 sunlit    = mix(daySunlit, nightSun, nightK);
+  vec3 peakLit   = mix(dayPeak, nightPeak, nightK);
 
   vec3 col = mix(deepShade, midTone, tMid);
   col = mix(col, sunlit, tSun);
   col = mix(col, peakLit, tCrown * 0.65);
 
-  // Macro-only forward-scattering silver lining
-  float mu = clamp(dot(-V, uSunDir), 0.0, 1.0);
+  // Macro-only forward-scattering silver lining (white-gold by day, molten tangerine at sunset, pearlescent silver at night!)
+  float mu = clamp(dot(-V, lightDir), 0.0, 1.0);
   float hg = pow(mu, 4.2) * 0.78 + pow(mu, 16.0) * 0.90;
   float cloudOuter = smoothstep(0.48, 1.0, length(relCloud) / max(vCloudRadius * 0.85, 1.0));
   float thinFringe = (1.0 - smoothstep(0.28, 0.84, rawAlpha)) * cloudOuter * (0.35 + 0.65 * crown);
-  vec3 silverCol = mix(vec3(1.08, 1.04, 0.96), uSunHalo * 1.35 + 0.38, 0.40);
-  col += silverCol * (0.14 + hg * 1.15) * thinFringe * uSilver;
+  vec3 daySilver = mix(mix(vec3(1.08, 1.04, 0.96), uSunHalo * 1.35 + 0.38, 0.40), vec3(1.85, 0.88, 0.38), sunsetK);
+  vec3 nightSilver = vec3(0.32, 0.46, 0.78);
+  vec3 silverCol = mix(daySilver, nightSilver, nightK);
+  col += silverCol * (0.14 + hg * 1.15) * thinFringe * uSilver * mix(1.0, 0.62, snowK * (1.0 - nightK));
 
-  // Recessed tunnel wall gets serene azure depth shading; outer raised upwash lips catch crisp sunlit white!
+  // Recessed tunnel wall gets serene azure depth shading; outer raised upwash lips catch crisp sunlit/moonlit glow!
   float troughShade = clamp(-wakeLip, 0.0, 1.0);
   float crestGlow = clamp(wakeLip, 0.0, 1.0);
   col = mix(col, mix(deepShade, midTone, 0.35), troughShade * 0.58);
   col = mix(col, peakLit * 1.06, crestGlow * 0.45);
-  col += vec3(0.35, 0.38, 0.42) * wakeCarve * (1.0 - wakeCarve * 0.5) * 0.45;
+  col += mix(vec3(0.35, 0.38, 0.42), vec3(0.08, 0.13, 0.24), nightK) * wakeCarve * (1.0 - wakeCarve * 0.5) * 0.45;
 
   // Gentle aerial perspective
   vec3 atmCol = applyAtmosphere(col, vWorldPos);
@@ -644,18 +670,28 @@ void main() {
   float nZ = sqrt(max(0.05, 1.0 - dot(nXY, nXY)));
   vec3 N = normalize(vCamRight * nXY.x + vCamUp * nXY.y + vCamFwd * nZ);
 
-  float ndl = dot(N, uSunDir);
+  vec3 lightDir = normalize(mix(uSunDir, uMoonDir, uWeather.y));
+  float ndl = dot(N, lightDir);
   float lit = clamp((ndl * 0.52 + 0.56) * mix(0.74, 1.08, vCrown) + (atlas.a - 0.5) * 0.16, 0.0, 1.0);
 
-  vec3 skyShadow = mix(uAmbSky * 1.10, vec3(0.42, 0.60, 0.90), 0.58);
-  vec3 shade = mix(vec3(0.88, 0.93, 0.99), skyShadow, uShadowDepth * 0.85);
+  float snowK = uWeather.x;
+  float nightK = uWeather.y;
+  float sunsetK = uEnvFX.x;
+  vec3 skyShadow = mix(uAmbSky * 1.10, vec3(0.42, 0.60, 0.90), 0.58 * (1.0 - nightK) * (1.0 - sunsetK));
+  vec3 dayShade = mix(mix(vec3(0.88, 0.93, 0.99), skyShadow, uShadowDepth * 0.85), vec3(0.55, 0.64, 0.76), snowK * 0.4);
+  dayShade = mix(dayShade, vec3(0.42, 0.28, 0.46), sunsetK);
   vec3 sunTint = mix(vec3(1.0), normalize(uSunColor + 0.001) * 1.732, 0.22 * uWarmth);
-  vec3 sunlit = vec3(1.92, 1.90, 1.86) * sunTint;
+  vec3 daySunlit = mix(vec3(1.92, 1.90, 1.86) * sunTint, vec3(1.42, 1.48, 1.58), snowK * 0.48);
+  daySunlit = mix(daySunlit, vec3(1.95, 1.10, 0.58), sunsetK);
+
+  vec3 shade = mix(dayShade, vec3(0.045, 0.080, 0.175), nightK);
+  vec3 sunlit = mix(daySunlit, vec3(0.30, 0.41, 0.64), nightK);
   vec3 col = mix(shade, sunlit, smoothstep(0.18, 0.80, lit));
 
-  float mu = clamp(dot(-V, uSunDir), 0.0, 1.0);
+  float mu = clamp(dot(-V, lightDir), 0.0, 1.0);
   float thin = (1.0 - smoothstep(0.24, 0.82, rawAlpha));
-  col += vec3(1.05, 1.02, 0.96) * (0.12 + pow(mu, 4.0) * 0.75) * thin * uSilver;
+  vec3 rimCol = mix(vec3(1.05, 1.02, 0.96), vec3(0.34, 0.48, 0.82), nightK);
+  col += rimCol * (0.12 + pow(mu, 4.0) * 0.75) * thin * uSilver;
 
   vec3 atmCol = applyAtmosphere(col, vWorldPos);
   col = mix(col, atmCol, smoothstep(1200.0, 8000.0, camDist) * 0.55);
@@ -763,6 +799,7 @@ export class StylizedClouds {
         uTime: U.uTime,
         uCamPos: U.uCamPos,
         uSunDir: U.uSunDir,
+        uMoonDir: U.uMoonDir,
         uSunColor: U.uSunColor,
         uSkyZenith: U.uSkyZenith,
         uSkyMid: U.uSkyMid,
@@ -771,6 +808,8 @@ export class StylizedClouds {
         uAmbSky: U.uAmbSky,
         uAmbGround: U.uAmbGround,
         uFog: U.uFog,
+        uWeather: U.uWeather,
+        uEnvFX: U.uEnvFX,
         uCloudFlow: U.uCloudFlow,
         uHeightTex: U.uHeightTex,
         uWorld: U.uWorld,
@@ -816,6 +855,7 @@ export class StylizedClouds {
         uCamPos: U.uCamPos,
         uRider: U.uRider,
         uSunDir: U.uSunDir,
+        uMoonDir: U.uMoonDir,
         uSunColor: U.uSunColor,
         uSkyZenith: U.uSkyZenith,
         uSkyMid: U.uSkyMid,
@@ -824,6 +864,8 @@ export class StylizedClouds {
         uAmbSky: U.uAmbSky,
         uAmbGround: U.uAmbGround,
         uFog: U.uFog,
+        uWeather: U.uWeather,
+        uEnvFX: U.uEnvFX,
         uCloudFlow: U.uCloudFlow,
         uShadowDepth: { value: this.params.shadowDepth },
         uWarmth: { value: this.params.warmth },
