@@ -24,6 +24,7 @@
   <button type="button" data-weather="snow_night" data-i18n="weather.snow_night">雪夜</button>
   <span class="weather-sep" aria-hidden="true"></span>
   <button type="button" id="weatherAuto" class="weather-icon" title="自动昼夜流转" data-i18n-title="weather.autoTitle" aria-pressed="false"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>
+  <button type="button" id="walkBtn" class="weather-qual" title="落地观景 / 跨上扫帚起飞 (G)" data-i18n-title="walk.title" data-i18n="walk.btn">落地</button>
   <button type="button" id="photoBtn" class="weather-icon" title="定格拍照模式 (F)" data-i18n-title="photo.title" aria-pressed="false"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
   <span class="weather-sep" aria-hidden="true"></span>
   <button type="button" id="qualityBtn" class="weather-qual" title="点击切换画质档位" data-i18n-title="quality.title">均衡</button>
@@ -62,6 +63,7 @@
     <div class="job-meta"><span class="compass" id="jobCompass" title="where the parcel is going" data-i18n-title="where the parcel is going"><svg viewBox="-12 -12 24 24" width="22" height="22"><path d="M0 -9 L5 6 L0 3 L-5 6 Z" fill="currentColor"/></svg><span id="jobDist"></span></span><span class="job-count"><span id="jobCount">0</span> <span data-i18n="delivered">delivered</span></span></div>
   </div>
   <div class="prompt" id="prompt"></div>
+  <div class="walk-hint" id="walkHint" hidden data-i18n="walk.controls"><kbd>拖动鼠标</kbd> 自由看风景 · <kbd>滚轮</kbd> 远近缩放 · <kbd>G</kbd> 跨上扫帚起飞</div>
   <div class="card" id="card"><div class="card-kicker" id="cardKicker"></div><div class="card-name" id="cardName"></div><div class="card-sub" id="cardSub"></div></div>
 </div>
 <div class="toast" id="toast"></div>
@@ -79,7 +81,7 @@
       <div data-i18n="keys.gust"><kbd>Shift</kbd> ride the gust</div>
       <div data-i18n="keys.ease"><kbd>Space</kbd> ease up</div>
       <div data-i18n="keys.mouse"><kbd>Mouse</kbd> steer · <kbd>C</kbd> camera · <kbd>I</kbd> invert pitch</div>
-      <div data-i18n="keys.hud"><kbd>P</kbd> hide HUD · <kbd>M</kbd> mute · <kbd>J</kbd> journal · <kbd>V</kbd> weather · <kbd>F</kbd> photo</div>
+      <div data-i18n="keys.hud"><kbd>P</kbd> hide HUD · <kbd>M</kbd> mute · <kbd>J</kbd> journal · <kbd>V</kbd> weather · <kbd>G</kbd> land · <kbd>F</kbd> photo</div>
     </div>
   </div>
   <select id="lang" aria-label="Language"></select>

@@ -142,9 +142,12 @@ export class Gameplay {
     const town = g.town || null;
     if (town !== this.town || (town && Array.isArray(town.pads) ? town.pads.length : 0) !== this.nPads) this._bind();
 
-    // keys are drained every step and acted on only while she is being flown
-    const play = g.state === 'play', inp = g.input;
-    const tapLand = inp.take('Space2') || inp.take('KeyE'), tapSpace = inp.take('Space'), tapQ = inp.take('KeyQ');
+    // keys are drained every step and acted on only while she is being flown (walk mode owns Space)
+    const walking = !!g.walk?.active;
+    const play = g.state === 'play' && !walking, inp = g.input;
+    const tapLand = play ? (inp.take('Space2') || inp.take('KeyE')) : false;
+    const tapSpace = play ? inp.take('Space') : false;
+    const tapQ = play ? inp.take('KeyQ') : false;
 
     // the trick and the landing each pose the seated rider from a clean slate
     const seat = g.rider.seat;

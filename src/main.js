@@ -14,6 +14,7 @@ import { Input } from './player/input.js';
 import { Flight, SPEEDS } from './player/flight.js';
 import { Rider } from './player/rider.js';
 import { ChaseCamera } from './player/camera.js';
+import { WalkMode } from './player/walk.js';
 import { Wake } from './fx/wake.js';
 import { VortexWake } from './fx/vortex.js';
 import { CloudFX } from './fx/cloudfx.js';
@@ -123,9 +124,10 @@ async function boot() {
 
   setLoad(0.08, t('raising the island…'));
   const riderLoad = Rider.load(renderer);
-  const propsLoad = Props.load();
+  const terrainLoad = Terrain.load(renderer);
+  const propsLoad = Props.load('./assets', terrainLoad);
   const townLoad = Town.load(renderer);
-  const terrain = (game.terrain = await Terrain.load(renderer));
+  const terrain = (game.terrain = await terrainLoad);
   terrain.mainView.mesh.renderOrder = 200; // front-to-back: town (50) -> meadow (60..140) -> terrain (200) -> water (220) -> sky (900)
   world.add(terrain.mainView.mesh);
   // The weather for the local clouds and their shadows: where the clouds stand and how high each one
@@ -304,6 +306,27 @@ async function boot() {
   game.chase.mode = 2;                       // the title screen watches from further back
   game.chase.dist = 14; game.chase.height = 4.2;
   game.gameplay = new Gameplay(game);        // landing pads, deliveries, the kickflip (asleep until game.town exists)
+  const walkBtn = $('walkBtn'), walkHint = $('walkHint');
+  game.walk = new WalkMode(game, {
+    onToast: (kind) => {
+      if (kind === 'enter') toast(t('walk.enter'));
+      else if (kind === 'fly') toast(t('walk.fly'));
+      else if (kind === 'needLand') toast(t('walk.needLand'));
+    },
+    onModeChange: (st) => {
+      const on = st === 'walk' || st === 'descend';
+      document.body.classList.toggle('walk-active', on);
+      if (walkHint) walkHint.hidden = st !== 'walk';
+      if (walkBtn) {
+        walkBtn.classList.toggle('active', on);
+        walkBtn.textContent = t(on ? 'walk.flyBtn' : 'walk.btn');
+      }
+    },
+  });
+  walkBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    game.walk.toggle();
+  });
   game.photo = new PhotoMode(game, {
     barEl: $('photoBar'),
     fovEl: $('photoFov'),
@@ -469,9 +492,13 @@ function advance(dt, ctl) {
   // (the title screen's self-flying broom leaves the meadow as it found it)
   if (game.state === 'play' || params.has('debug')) game.strip.update(dt);
   if (!game.freeCam) {
-    chase.update(dt, t, (x, z) => flight.surfaceAt(x, z, t));
-    // Subtle exhilarating FOV breath when bursting through a cloud wall
-    game.fov = chase.fovOut + (game.stylized?.breakPulse || 0) * 2.6;
+    if (game.walk?.active) {
+      game.walk.updateCamera(dt, (x, z) => flight.surfaceAt(x, z, t));
+    } else {
+      chase.update(dt, t, (x, z) => flight.surfaceAt(x, z, t));
+      // Subtle exhilarating FOV breath when bursting through a cloud wall
+      game.fov = chase.fovOut + (game.stylized?.breakPulse || 0) * 2.6;
+    }
   }
   if (game.rig && !game.freeCam) {
     // debug rig: camera offset in the rider's frame (right, up, back), looking at the rider
@@ -502,8 +529,8 @@ function advance(dt, ctl) {
   rider.group.updateMatrixWorld(true);
   _bl.set(-0.17, -0.02, 1.16).applyMatrix4(rider.group.matrixWorld);
   _br.set(0.17, -0.02, 1.16).applyMatrix4(rider.group.matrixWorld);
-  const trail = THREE.MathUtils.clamp((flight.speed - SPEEDS.CRUISE) / (SPEEDS.BOOST - SPEEDS.CRUISE), 0, 1.2) * 0.48 + flight.boosting * 0.52;
-  const cloudRibbon = useStylizedClouds ? game.stylized.ribbonBoost : 0;
+  const trail = game.walk?.active ? 0 : THREE.MathUtils.clamp((flight.speed - SPEEDS.CRUISE) / (SPEEDS.BOOST - SPEEDS.CRUISE), 0, 1.2) * 0.48 + flight.boosting * 0.52;
+  const cloudRibbon = game.walk?.active ? 0 : (useStylizedClouds ? game.stylized.ribbonBoost : 0);
   fx.updateRibbons(dt, _bl, _br, camera.position, trail, cloudRibbon);
   game.river.update(dt, fx.sprites, camera.position, fx.sunTint(rider.sunVis));
   // wind seeds (swept segment check + speed-scaled pickup radius + tailwind surge on catch!)
@@ -539,7 +566,8 @@ function step(dt) {
   const { input, chase } = game;
   input.update(dt);
   if (game.state === 'play') {
-    if (input.take('KeyC')) toast(t('camera · {name}', { name: tr(chase.next()) }));
+    if (input.take('KeyG')) game.walk.toggle();
+    if (input.take('KeyC') && !game.walk.active) toast(t('camera · {name}', { name: tr(chase.next()) }));
     if (input.take('KeyV')) {
       const mode = game.weather.next();
       toast(t('weather.changed', { name: t(`weather.${mode}`) }));

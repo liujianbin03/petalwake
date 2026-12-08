@@ -16,6 +16,7 @@ export class Input {
     this.invert = false;
     this.locked = false;
     this.enabled = false;
+    this.allowPointerLock = true;
     this.pressed = new Set(); // edge-triggered keys, consumed by the game
     this.sens = 0.0021;
     this._tap = -1e9;         // when the brake was last tapped (ms)
@@ -32,7 +33,7 @@ export class Input {
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => this.keys.clear());
     document.addEventListener('pointerlockchange', () => { this.locked = document.pointerLockElement === canvas; });
-    canvas.addEventListener('click', () => { if (this.enabled && !this.locked) canvas.requestPointerLock?.()?.catch?.(() => {}); });
+    canvas.addEventListener('click', () => { if (this.enabled && this.allowPointerLock && !this.locked) canvas.requestPointerLock?.()?.catch?.(() => {}); });
     window.addEventListener('mousemove', (e) => {
       if (!this.locked || !this.enabled) return;
       this.stickX = Math.max(-1, Math.min(1, this.stickX + e.movementX * this.sens));

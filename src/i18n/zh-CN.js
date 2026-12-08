@@ -14,7 +14,7 @@ export default {
   'keys.gust': '<kbd>Shift</kbd> 御风加速',
   'keys.ease': '<kbd>Space</kbd> 减速',
   'keys.mouse': '<kbd>鼠标</kbd> 转向 · <kbd>C</kbd> 切换视角 · <kbd>I</kbd> 反转俯仰',
-  'keys.hud': '<kbd>P</kbd> 隐藏界面 · <kbd>M</kbd> 静音 · <kbd>J</kbd> 日志 · <kbd>V</kbd> 切换天气 · <kbd>F</kbd> 拍照模式',
+  'keys.hud': '<kbd>P</kbd> 隐藏界面 · <kbd>M</kbd> 静音 · <kbd>J</kbd> 日志 · <kbd>V</kbd> 切换天气 · <kbd>G</kbd> 落地观景 · <kbd>F</kbd> 拍照模式',
 
   // ---- 天气
   'weather.clear': '晴日',
@@ -39,6 +39,13 @@ export default {
   'quality.balanced': '均衡',
   'quality.high': '极致',
   'quality.changed': '画质 · {name}',
+  'walk.title': '落地观景 / 跨上扫帚起飞 (G)',
+  'walk.btn': '落地',
+  'walk.flyBtn': '起飞',
+  'walk.controls': '<kbd>拖动鼠标</kbd> 自由看风景 · <kbd>滚轮</kbd> 远近缩放 · <kbd>G</kbd> 跨上扫帚起飞',
+  'walk.enter': '已落地 · 拖动鼠标环视风景，按 G 起飞',
+  'walk.fly': '跨上扫帚 · 再次起飞',
+  'walk.needLand': '请靠近陆地、沙滩或码头再落地',
 
   // ---- HUD
   'nearest wind seed': '最近的风种子',

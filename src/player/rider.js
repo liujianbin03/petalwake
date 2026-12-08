@@ -101,7 +101,7 @@ export class Rider {
           float halo = exp(-r * r * 4.5) * 0.65;
           float flk = 0.93 + 0.07 * sin(uTime * 8.3) * cos(uTime * 5.1);
           float v = (core + halo) * (1.0 - smoothstep(0.7, 1.0, r)) * uGlow * flk;
-          vec3 c = mix(vec3(1.0, 0.60, 0.22), vec3(1.0, 0.92, 0.68), smoothstep(0.45, 0.0, r));
+          vec3 c = mix(vec3(1.0, 0.56, 0.16), vec3(1.0, 0.94, 0.72), smoothstep(0.45, 0.0, r));
           gl_FragColor = vec4(c * v * 1.5, v);
         }
       `,
@@ -162,7 +162,6 @@ export class Rider {
           }
         `);
     };
-    mat.customProgramCacheKey = () => `rider-${hasWind}`;
     mat.needsUpdate = true;
   }
 
@@ -241,8 +240,17 @@ export class Rider {
       if (m.map) m.map.anisotropy = 8;
       this._patch(m, !!o.geometry.attributes._wind, u);
     });
+    // Warm handheld broom lantern halo billboard when standing at night!
+    const standGlow = new THREE.Mesh(this.lanternGlow.geometry, this.lanternGlowMat);
+    standGlow.frustumCulled = false;
+    standGlow.renderOrder = 45;
+    const lc = new THREE.Vector3().fromArray(info.lanternCenter || [-0.4571, 1.2286, -0.0947]).multiplyScalar(model.scale.x);
+    lc.y += model.position.y;
+    standGlow.position.copy(lc);
+    root.add(standGlow);
+
     this.group.add(root);
-    this.standing = { root, model, height, uniforms: u };
+    this.standing = { root, model, height, uniforms: u, lanternGlow: standGlow };
     return this.standing;
   }
 
@@ -264,14 +272,13 @@ export class Rider {
     const wide = st.sy === 1 ? 1 : 1 / Math.sqrt(st.sy);
     this.tilt.scale.set(wide, st.sy, wide);
 
-    // on her feet: the standing model takes the seated one's place
+    // on her feet: the standing model takes the seated one's place (rooftop landings & free ground perch)
     const S = this.standing, o = this.off;
     if (S) {
       const on = o.on;
       S.root.visible = on;
       this.tilt.visible = !on;
       if (on) {
-        // a little life while she waits: breathing, and a slow shift of her weight
         const sy = o.sy * (1 + 0.006 * Math.sin(time * 1.7)), w = 1 / Math.sqrt(sy);
         S.root.position.set(0, o.y, 0);
         S.root.scale.set(w, sy, w);
@@ -324,7 +331,7 @@ export class Rider {
     this.fill.groundColor.setRGB(gr.x * 1.6, gr.y * 1.6, gr.z * 1.6);
     this.fill.intensity = Math.PI * (0.55 + 0.35 * inside);
 
-    // Broom lantern warm point light & glowing halo at night (follows real pendulum swing!)
+    // Broom lantern warm point light & glowing halo at night (supports both flying broom & handheld standing stroll!)
     const lGlow = Math.min(1, nightK * 1.15);
     this.lanternGlowMat.uniforms.uGlow.value = lGlow;
     const lp = this._lanternPivotScaled;
@@ -335,9 +342,15 @@ export class Rider {
       lp.y - Math.cos(swX) * Math.cos(swZ) * drop,
       lp.z - Math.sin(swX) * drop,
     );
-    this.lanternGlow.visible = lGlow > 0.01 && !this.off.on;
+    const standingOn = !!(this.standing && this.off.on);
+    this.lanternGlow.visible = lGlow > 0.01 && !standingOn;
+    if (this.standing?.lanternGlow) this.standing.lanternGlow.visible = lGlow > 0.01 && standingOn;
     this.group.updateMatrixWorld(true);
-    this._lanternPos.copy(this.lanternGlow.position).applyMatrix4(this.tilt.matrixWorld);
+    if (standingOn && this.standing.lanternGlow) {
+      this._lanternPos.copy(this.standing.lanternGlow.position).applyMatrix4(this.standing.root.matrixWorld);
+    } else {
+      this._lanternPos.copy(this.lanternGlow.position).applyMatrix4(this.tilt.matrixWorld);
+    }
     this.lanternLight.position.copy(this._lanternPos);
     this.lanternLight.intensity = lGlow * (7.2 + 0.6 * Math.sin(time * 7.4));
   }
@@ -356,9 +369,15 @@ export class Rider {
     this.fill.groundColor.setRGB(gr.x * 1.6, gr.y * 1.6, gr.z * 1.6);
     const lGlow = Math.min(1, nightK * 1.15);
     this.lanternGlowMat.uniforms.uGlow.value = lGlow;
-    this.lanternGlow.visible = lGlow > 0.01 && !this.off.on;
+    const standingOn = !!(this.standing && this.off.on);
+    this.lanternGlow.visible = lGlow > 0.01 && !standingOn;
+    if (this.standing?.lanternGlow) this.standing.lanternGlow.visible = lGlow > 0.01 && standingOn;
     this.group.updateMatrixWorld(true);
-    this._lanternPos.copy(this.lanternGlow.position).applyMatrix4(this.tilt.matrixWorld);
+    if (standingOn && this.standing.lanternGlow) {
+      this._lanternPos.copy(this.standing.lanternGlow.position).applyMatrix4(this.standing.root.matrixWorld);
+    } else {
+      this._lanternPos.copy(this.lanternGlow.position).applyMatrix4(this.tilt.matrixWorld);
+    }
     this.lanternLight.position.copy(this._lanternPos);
     this.lanternLight.intensity = lGlow * (7.2 + 0.6 * Math.sin(time * 7.4));
   }
