@@ -59,7 +59,7 @@ const FLOW_CSS = /* css */`
 .pw-flow {
   position: absolute;
   left: 30px;
-  bottom: 102px;
+  bottom: 106px;
   width: 190px;
   pointer-events: none;
   opacity: 0;

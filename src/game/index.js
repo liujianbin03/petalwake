@@ -14,6 +14,9 @@ import { Landing, LAND } from './landing.js';
 import { Courier } from './courier.js';
 import { Kickflip } from './tricks.js';
 import { Hud } from './hud.js';
+import { Charms } from './charms.js';
+import { FlowChain } from './flow.js';
+import { WindTrials } from './trials.js';
 import { t, tr } from '../i18n/index.js';
 
 /** localStorage, where there is one (private windows and embeds may refuse). */
@@ -48,6 +51,10 @@ export class Gameplay {
     this.intro = -1;
     this.courier = new Courier(game, this.store, this.hud);
     this.trick = new Kickflip(game, this.store, this.hud);
+    this.charms = new Charms(game, this.store);
+    this.flow = new FlowChain(game);
+    this.trials = new WindTrials(game, this.store);
+    game.places?.journal?.refresh?.();
     this.landing = new Landing(game, {
       touch: (pad) => this.courier.arrive(pad),
       leave: () => { this.hush = 2.4; },
@@ -137,7 +144,7 @@ export class Gameplay {
   }
 
   /** Once a step, before the flight model moves. */
-  update(dt, ctl) {
+  update(dt, ctl, { split = false } = {}) {
     const g = this.game, f = g.flight, L = this.landing;
     const town = g.town || null;
     if (town !== this.town || (town && Array.isArray(town.pads) ? town.pads.length : 0) !== this.nPads) this._bind();
@@ -148,6 +155,8 @@ export class Gameplay {
     const tapLand = play ? (inp.take('Space2') || inp.take('KeyE')) : false;
     const tapSpace = play ? inp.take('Space') : false;
     const tapQ = play ? inp.take('KeyQ') : false;
+    // Always drain KeyR each step; active Gale-Whistle triggers before flight.update() so its surge applies this frame
+    this.charms.stepInput();
 
     // the trick and the landing each pose the seated rider from a clean slate
     const seat = g.rider.seat;
@@ -171,10 +180,34 @@ export class Gameplay {
         }
       }
       this.beacons.update(dt, f.pos, this.zone, this.courier.target, L.pad);
-      this.courier.update(dt);
       this._prompt(play);
     } else this.hud.prompt(null);
     this.hud.update(dt);
+
+    if (!split) {
+      this.postFlight(dt);
+      this.postWorld(dt);
+    }
+  }
+
+  /**
+   * Post-flight phase (after flight, rider, camera & clouds update, right before fx.update / ribbons):
+   * reads same-frame pulses (waterfallBurst, touchdown, bump, cloudInside/cloudSkim, walk/landing state),
+   * updates courier monitors, charms (including ferrylight over rider lighting), and flow ribbons/particles.
+   */
+  postFlight(dt) {
+    if (this.open.length) this.courier.update(dt);
+    this.charms.update(dt, { inputHandled: true });
+    this.flow.update(dt);
+  }
+
+  /**
+   * Post-world phase (after windrings.update & onRingPass):
+   * steps WindTrials timer/ghost on the exact ring-pass frame and syncs escort gull buffers after bird scatter.
+   */
+  postWorld(dt) {
+    this.trials.update(dt);
+    this.charms.syncEscort();
   }
 
   // ------------------------------------------------------------------------------- debug hooks

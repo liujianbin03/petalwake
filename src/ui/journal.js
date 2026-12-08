@@ -64,7 +64,7 @@ export class Journal {
 
   /** The journal waits for play to begin, and for the title screen to have finished fading out. */
   canOpen() {
-    if (this.game.state !== 'play') return false;
+    if (this.game.state !== 'play' || this.game.photoMode) return false;
     const title = document.getElementById('title');
     return !title || getComputedStyle(title).visibility === 'hidden';
   }

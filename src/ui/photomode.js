@@ -105,7 +105,7 @@ export class PhotoMode {
     window.addEventListener('keydown', (e) => {
       if (e.repeat) return;
       if (e.code === 'KeyF') {
-        if (this.game.ready && (this.active || this.game.state === 'play')) {
+        if (this.game.ready && (this.active || (this.game.state === 'play' && !this.game.places?.journal?.open))) {
           e.preventDefault();
           this.toggle();
         }
@@ -129,7 +129,7 @@ export class PhotoMode {
   }
 
   enter() {
-    if (this.active || !this.game.ready || this.game.state !== 'play') return;
+    if (this.active || !this.game.ready || this.game.state !== 'play' || this.game.places?.journal?.open) return;
     const g = this.game;
     this.active = true;
     g.photoMode = true;

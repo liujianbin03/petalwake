@@ -1260,16 +1260,34 @@ export class Charms {
     const nightK = U.uWeather.value.y;
     const duskOrSnow = Math.max(U.uEnvFX.value.x, U.uWeather.value.z * 0.7);
     const minGlow = Math.max(0.32, duskOrSnow * 0.78, nightK * 1.48);
+    // Compute idempotently from weather baseline so repeated calls (postFlight + onBeforeRender / photoMode) never compound
+    const baseGlow = Math.min(1, nightK * 1.15);
+    const targetGlow = Math.max(baseGlow * 1.45, minGlow);
     if (rider.lanternGlowMat?.uniforms?.uGlow) {
-      rider.lanternGlowMat.uniforms.uGlow.value = Math.max(rider.lanternGlowMat.uniforms.uGlow.value * 1.45, minGlow);
+      rider.lanternGlowMat.uniforms.uGlow.value = targetGlow;
     }
     const standingOn = !!(rider.standing && rider.off?.on);
     if (rider.lanternGlow) rider.lanternGlow.visible = !standingOn;
     if (rider.standing?.lanternGlow) rider.standing.lanternGlow.visible = standingOn;
     if (rider.lanternLight) {
       rider.lanternLight.distance = 28;
-      const base = Math.max(rider.lanternLight.intensity, minGlow * 6.8);
-      rider.lanternLight.intensity = base * 1.55;
+      const baseIntensity = baseGlow * (7.2 + 0.6 * Math.sin((this.game?.time || this.time) * 7.4));
+      rider.lanternLight.intensity = Math.max(baseIntensity, minGlow * 6.8) * 1.55;
+    }
+  }
+
+  /** Re-apply Ferrylight boost after rider.syncLighting() (e.g. switching weather in PhotoMode). */
+  syncLighting() {
+    if (this.isEquipped('ferrylight')) {
+      this._ensureLanternHook();
+      this._applyFerrylightBoost();
+    }
+  }
+
+  /** Sync escort gull buffers immediately after windrings.update() so birds stay locked in formation. */
+  syncEscort() {
+    if (this._escortT > 0 && this._escortBirds.length) {
+      this._syncEscortBuffers();
     }
   }
 
@@ -1662,7 +1680,7 @@ export class Charms {
       style.textContent = `
         .charms-hud {
           display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px;
-          pointer-events: none; transition: opacity 0.35s ease;
+          max-width: 320px; pointer-events: none; transition: opacity 0.35s ease;
         }
         .charm-pill {
           position: relative; display: inline-flex; align-items: center; gap: 6px;
@@ -1768,7 +1786,17 @@ export class Charms {
   }
 
   // ========================================================================= Frame Update
-  update(dt) {
+  /** Always drain KeyR every step so presses during title/walk/journal/photo never leak into later flight. */
+  stepInput() {
+    const g = this.game;
+    const tapR = g?.input?.take?.('KeyR');
+    const canAct = !!(g && g.state === 'play' && !g.paused && !g.photoMode && !g.walk?.active && !g.places?.journal?.open);
+    if (tapR && canAct && this.isEquipped('gale_whistle')) {
+      this.triggerWhistle(false);
+    }
+  }
+
+  update(dt, { inputHandled = false } = {}) {
     if (!dt || dt <= 0) return;
     this.time += dt;
 
@@ -1779,10 +1807,7 @@ export class Charms {
     if (this._whistleCd > 0) this._whistleCd = Math.max(0, this._whistleCd - dt);
 
     // Handle R key press cleanly during active flight (never fights PhotoMode's R reset or paused journal)
-    const canAct = g.state === 'play' && !g.paused && !g.photoMode && !g.walk?.active && !g.places?.journal?.open;
-    if (canAct && g.input?.take?.('KeyR')) {
-      if (this.isEquipped('gale_whistle')) this.triggerWhistle(false);
-    }
+    if (!inputHandled) this.stepInput();
 
     // Keep gull escort running smoothly even if player switches charms mid-escort
     if (this._escortT > 0) this._updateGullEscort(dt);

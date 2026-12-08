@@ -417,6 +417,7 @@ function frame(now) {
   if (game.photoMode) {
     game.weather?.update(dt);
     game.rider?.syncLighting(game.time);
+    game.charms?.syncLighting?.();
     game.photo?.update(dt);
     applyFov();
     if (toastTimer > 0 && (toastTimer -= dt) <= 0) $('toast').classList.remove('show');
@@ -465,7 +466,7 @@ function advance(dt, ctl) {
   const { flight, rider, chase, terrain, wake, fx, vortex } = game;
   const activeClouds = useStylizedClouds ? game.stylized : useLegacyClouds ? game.clouds : null;
   _prevPos.copy(flight.pos);
-  game.gameplay.update(dt, ctl);             // may take the broom over (flight.auto) to land it
+  game.gameplay.update(dt, ctl, { split: true }); // may take the broom over (flight.auto) to land it
   // last step's cloud, for this step's unsteadiness (the cloud is sampled once the camera is placed)
   flight.cloudInside = chase.cloudInside = activeClouds ? activeClouds.inside : 0;
   flight.cloudSkim = activeClouds?.skim || 0;
@@ -519,9 +520,12 @@ function advance(dt, ctl) {
   }
   // ...and everything that follows the cloud: the lens, the petals and spray, the mist off the wake
   const ci = activeClouds ? activeClouds.inside : 0;
+  flight.cloudInside = chase.cloudInside = ci;
+  flight.cloudSkim = activeClouds?.skim || 0;
   U.uCloudInside.value = ci;
   pipeline.finalMat.uniforms.uCloudInside.value = ci;
   pipeline.finalMat.uniforms.uCloudLens.value = activeClouds && activeClouds.quality !== 'low' ? activeClouds.lens : 0;
+  game.gameplay.postFlight(dt);
   // Stylized clouds drive their own matching 1024px cauliflower wisps; legacy CloudFX only serves legacy volumes
   if (useLegacyClouds) game.cloudfx.update(dt, t, flight);
   fx.update(dt, t, flight, camera, rider.sunVis, pipeline.size, pipeline.reversed);
@@ -549,9 +553,12 @@ function advance(dt, ctl) {
     else if (n % 6 === 0) toast(t('{n} seeds still adrift', { n: total - n }));
   }
   game.places.update(dt, flight, t);
-  game.windrings?.update(dt, t, flight, _prevPos, fx, game.sound, (combo) => {
+  game.windrings?.update(dt, t, flight, _prevPos, fx, game.sound, (combo, ring) => {
     if (combo >= 2 && game.state === 'play') toast(t('ring.combo', { n: combo }));
+    game.flow?.onRingPass(combo, ring);
+    game.trials?.onRingPass(ring, combo);
   });
+  game.gameplay.postWorld(dt);
   game.town.ambient(dt, fx, camera);
   game.shore?.update(dt, flight, t);
   U.uRider.value.set(flight.pos.x, flight.pos.y, flight.pos.z, flight.speed);

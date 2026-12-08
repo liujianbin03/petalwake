@@ -47,7 +47,7 @@ const TRIALS_CSS = /* css */`
   display: inline-flex;
   align-items: center;
   gap: 12px;
-  padding: 6px 16px 6px 14px;
+  padding: 5px 15px 5px 13px;
   border-radius: 999px;
   background: rgba(10, 22, 42, 0.38);
   border: 1px solid rgba(255, 240, 205, 0.24);
