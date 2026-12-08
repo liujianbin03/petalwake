@@ -397,7 +397,7 @@ void main(){
   if (!gl_FrontFacing) N = -N;
   vec3 V = normalize(uCamPos - vWorld);
   vec3 alb = vCol.rgb;
-  float rough = 0.85, metal = 0.0, glow = 0.0, glass = 0.0;
+  float rough = 0.85, metal = 0.0, glow = 0.0, glass = 0.0, foliage = float(mat == 12);
   if (mat < 13) {
     float tile = uTile[mat];
     vec3 uvw = vec3(vUv / tile, float(mat));
@@ -405,8 +405,16 @@ void main(){
     vec3 nt = texture(uMatN, uvw).xyz;
     // painted wood keeps only the grain's light and dark
     float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
-    alb = mix(c.rgb * vCol.rgb, vec3(min(l / uLum[mat] * 0.92, 1.5)) * vCol.rgb, vCol.a);
-    rough = mix(0.62, 0.98, nt.z);
+    if (mat == 12) {
+      // Town orchard trees, shrubs & ivy: preserve crisp leaf grain without double-multiplying two dark greens
+      float grain = clamp(l / max(uLum[12], 0.04), 0.50, 1.48);
+      vec3 freshLeaf = mix(vCol.rgb * 0.72, vec3(0.095, 0.230, 0.052), 0.30);
+      alb = freshLeaf * mix(0.66, 1.18, smoothstep(0.50, 1.44, grain));
+      rough = 0.96;
+    } else {
+      alb = mix(c.rgb * vCol.rgb, vec3(min(l / uLum[mat] * 0.92, 1.5)) * vCol.rgb, vCol.a);
+      rough = mix(0.62, 0.98, nt.z);
+    }
     // tangent frame from the lie of the uvs on the surface
     vec3 dp1 = dFdx(vWorld), dp2 = dFdy(vWorld);
     vec2 du1 = dFdx(vUv), du2 = dFdy(vUv);
@@ -415,7 +423,7 @@ void main(){
     float inv = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-12));
     vec2 nxy = (nt.xy * 2.0 - 1.0) * vec2(1.0, -1.0);
     float fade = 1.0 - smoothstep(60.0, 260.0, length(uCamPos - vWorld));
-    N = normalize(N + (T * nxy.x + B * nxy.y) * inv * 0.85 * fade);
+    N = normalize(N + (T * nxy.x + B * nxy.y) * inv * mix(0.85, 0.42, foliage) * fade);
   } else if (mat == 13) {            // metal
     metal = 1.0; rough = 0.42;
   } else if (mat == 14) {            // window glass
@@ -447,14 +455,19 @@ void main(){
   vec4 light = texture(uLightTex, worldUV(vWorld.xz));
   float sunVis = light.r * cloudShadow(vWorld.xz, uTime) * townShadow(vWorld, N) * riderShadow(vWorld);
   float ndl = dot(N, uSunDir);
-  float dif = saturate(ndl);
+  float dif = mix(saturate(ndl), saturate(ndl * 0.68 + 0.32), foliage);
   // sky from above, the warm street and the neighbours' sunlit walls from below and the sides
-  vec3 amb = mix(uAmbGround, uAmbSky, N.y * 0.5 + 0.5) * 1.12;
+  vec3 amb = mix(uAmbGround, uAmbSky, N.y * 0.5 + 0.5) * mix(1.12, 1.22, foliage);
   amb += uSunColor * vec3(0.20, 0.17, 0.12) * 0.30 * saturate(0.75 - N.y * 0.75) * light.g;
   // Subtle warm streetlamp bounce lighting town facades from below at night
   amb += vec3(0.14, 0.085, 0.036) * cityGlow * saturate(0.85 - N.y * 0.8) * (0.45 + 0.55 * ao);
   amb *= mix(0.42, 1.0, ao);
   vec3 col = alb * (uSunColor * dif * sunVis * mix(0.80, 1.0, ao) + amb);
+  // Soft sunlit translucency through town orchard canopies & garden foliage
+  if (foliage > 0.5) {
+    float back = pow(saturate(dot(V, -uSunDir) * 0.5 + 0.5), 2.4);
+    col += alb * uSunColor * vec3(0.62, 0.88, 0.24) * (0.05 + 0.28 * back) * sunVis * (1.0 - nightK) * (1.0 - roofSnow * 0.8);
+  }
   // highlights: a sheen on slate and glass, a glint on metal
   vec3 H = normalize(uSunDir + V);
   float a = max(rough * rough, 0.02);
@@ -462,7 +475,7 @@ void main(){
   float D = a * a / (3.14159 * pow(ndh * ndh * (a * a - 1.0) + 1.0, 2.0));
   vec3 F0 = mix(vec3(0.04), alb, metal);
   col = mix(col, col * 0.35, metal * 0.6);
-  col += uSunColor * sunVis * dif * min(D, 40.0) * F0 * mix(0.25, 1.0, max(metal, glass));
+  col += uSunColor * sunVis * dif * min(D, 40.0) * F0 * mix(0.25, 1.0, max(metal, glass)) * (1.0 - foliage);
   if (glass > 0.0 || metal > 0.0) {
     vec3 R = reflect(-V, N);
     float fres = pow(1.0 - saturate(dot(N, V)), 4.0);

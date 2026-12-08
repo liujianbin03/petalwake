@@ -6,131 +6,11 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { shared } from '../core/ctx.js';
 import { NOISE, NOISE_TEX, ATMOSPHERE, CLOUD_SHADOW, TERRAIN_LOOKUP, WIND, SHADOW } from '../shaders/common.js';
 import { SKY_UNIFORMS } from './sky.js';
+import { buildGhibliTrees } from './trees.js';
 
 const CELL = 48;
 const BATCH_SIZE = 384;       // tighter spatial batches for crisp frustum & distance culling
 const WIND_MARGIN = 2;        // metres of world-space sway, leaf flutter and wake displacement
-
-// Tree posture refinement: gently straighten the lower trunk of the wind-bent tree model (keeping
-// roots flat on the ground) and seat / turn uphill-leaning instances so crowns never clip into slopes.
-const TREE_UPRIGHT = 0.36;    // rad (~20.6 deg) smooth arc straightening across trunk base
-const TREE_BEND_Y0 = 0.40;    // m: roots below this stay untouched & flush with the ground
-const TREE_BEND_Y1 = 1.45;    // m: upper trunk & entire crown rotate rigidly above this
-
-function bendTreeXY(x, y, out) {
-  if (y <= TREE_BEND_Y0) { out[0] = x; out[1] = y; return 0; }
-  const L = TREE_BEND_Y1 - TREE_BEND_Y0;
-  const R = L / TREE_UPRIGHT;
-  if (y < TREE_BEND_Y1) {
-    const a = ((y - TREE_BEND_Y0) / L) * TREE_UPRIGHT;
-    const ca = Math.cos(a), sa = Math.sin(a);
-    out[0] = R * (1 - ca) + x * ca;
-    out[1] = TREE_BEND_Y0 + R * sa - x * sa;
-    return a;
-  }
-  const ca = Math.cos(TREE_UPRIGHT), sa = Math.sin(TREE_UPRIGHT);
-  const cx1 = R * (1 - ca), cy1 = TREE_BEND_Y0 + R * sa;
-  const dy = y - TREE_BEND_Y1;
-  out[0] = cx1 + x * ca + dy * sa;
-  out[1] = cy1 - x * sa + dy * ca;
-  return TREE_UPRIGHT;
-}
-
-function uprightTreeGeometry(g, info) {
-  const pos = g.attributes.position;
-  const nrm = g.attributes.normal;
-  const tan = g.attributes.tangent;
-  const tmp = [0, 0];
-  let maxY = 0, maxR = 0;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    const a = bendTreeXY(x, y, tmp);
-    pos.setXY(i, tmp[0], tmp[1]);
-    if (tmp[1] > maxY) maxY = tmp[1];
-    const r = Math.hypot(tmp[0], z);
-    if (r > maxR) maxR = r;
-    if (a > 0) {
-      const ca = Math.cos(a), sa = Math.sin(a);
-      if (nrm) {
-        const nx = nrm.getX(i), ny = nrm.getY(i), nz = nrm.getZ(i);
-        const rx = nx * ca + ny * sa, ry = -nx * sa + ny * ca;
-        const il = 1 / (Math.hypot(rx, ry, nz) || 1);
-        nrm.setXYZ(i, rx * il, ry * il, nz * il);
-      }
-      if (tan) {
-        const tx = tan.getX(i), ty = tan.getY(i), tz = tan.getZ(i);
-        const rx = tx * ca + ty * sa, ry = -tx * sa + ty * ca;
-        const il = 1 / (Math.hypot(rx, ry, tz) || 1);
-        tan.setXYZ(i, rx * il, ry * il, tz * il);
-      }
-    }
-  }
-  pos.needsUpdate = true;
-  if (nrm) nrm.needsUpdate = true;
-  if (tan) tan.needsUpdate = true;
-  g.computeBoundingBox();
-  g.computeBoundingSphere();
-  if (info.slabs) {
-    info.slabs = info.slabs.map(([lx, lz, r, y0, y1]) => {
-      const ym = 0.5 * (y0 + y1), hh = 0.5 * (y1 - y0);
-      bendTreeXY(lx, ym, tmp);
-      return [tmp[0], lz, r, Math.max(0, tmp[1] - hh), tmp[1] + hh];
-    });
-  }
-  info.height = maxY || info.height;
-  info.radius = maxR || info.radius;
-}
-
-function leafClearance(terrain, slabs, x, y, z, yaw, s) {
-  const c = Math.cos(yaw), sn = Math.sin(yaw);
-  let minC = 1e9;
-  for (let si = 3; si < slabs.length; si++) {
-    const [lx, lz, r, y0] = slabs[si];
-    const d = r * 0.75;
-    for (let k = 0; k < 5; k++) {
-      const ox = k === 1 ? d : k === 2 ? -d : 0;
-      const oz = k === 3 ? d : k === 4 ? -d : 0;
-      const wx = ((lx + ox) * c + (lz + oz) * sn) * s + x;
-      const wz = (-(lx + ox) * sn + (lz + oz) * c) * s + z;
-      const clr = (y + y0 * s) - terrain.heightAt(wx, wz);
-      if (clr < minC) minC = clr;
-    }
-  }
-  return minC;
-}
-
-function seatTreeInstance(terrain, slabs, x, oldY, z, oldYaw, s) {
-  const gh = terrain.heightAt(x, z);
-  // Keep downhill roots tucked snugly into steep slopes while never over-burying flat/gentle trees
-  const rFoot = 1.05 * s;
-  let hMin = gh;
-  for (let k = 0; k < 8; k++) {
-    const ang = k * (Math.PI / 4);
-    const hk = terrain.heightAt(x + Math.cos(ang) * rFoot, z + Math.sin(ang) * rFoot);
-    if (hk < hMin) hMin = hk;
-  }
-  const sink = Math.min(0.72 * s, Math.max(0.14 * s, gh - hMin + 0.05 * s));
-  const y = gh - sink;
-
-  // If the crown leans straight into a rising slope, gently steer yaw toward the contour / downhill side
-  const gx = (terrain.heightAt(x + 2, z) - terrain.heightAt(x - 2, z)) * 0.25;
-  const gz = (terrain.heightAt(x, z + 2) - terrain.heightAt(x, z - 2)) * 0.25;
-  const uphillOf = (yaw) => gx * (-Math.cos(yaw)) + gz * Math.sin(yaw);
-
-  let bestYaw = oldYaw;
-  const baseClr = leafClearance(terrain, slabs, x, y, z, oldYaw, s);
-  if (uphillOf(oldYaw) > 0.08 || baseClr < 2.0) {
-    let bestScore = -1e9;
-    for (let deg = -115; deg <= 115; deg += 5) {
-      const cand = oldYaw + deg * (Math.PI / 180);
-      const clr = leafClearance(terrain, slabs, x, y, z, cand, s);
-      const up = uphillOf(cand);
-      const score = Math.min(clr, 3.2) * 2.0 - Math.max(0, up - 0.02) * 10.0 - Math.abs(deg) * 0.015;
-      if (score > bestScore) { bestScore = score; bestYaw = cand; }
-    }
-  }
-  return [x, y, z, bestYaw, s];
-}
 
 export class Props {
   static async load(base = './assets', terrain = null) {
@@ -138,6 +18,7 @@ export class Props {
     const loader = new GLTFLoader();
     const [loaded, resolvedTerrain] = await Promise.all([
       Promise.all(Object.keys(placements).map(async (name) => {
+        if (name === 'tree') return { name, gltf: null, info: null, list: placements[name] };
         const [gltf, info] = await Promise.all([loader.loadAsync(`${base}/models/${name}.glb`), fetch(`${base}/models/${name}.json`).then((r) => r.json())]);
         return { name, gltf, info, list: placements[name] };
       })),
@@ -151,13 +32,20 @@ export class Props {
     this.grid = new Map();
     this.counts = {};
     this._batches = [];
+    this.treeDiagnostics = [];
     const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), p = new THREE.Vector3(), sc = new THREE.Vector3();
     for (const { name, gltf, info, list } of loaded) {
+      if (name === 'tree') {
+        const trees = buildGhibliTrees(list, terrain, (d) => this._addDisc(d));
+        this.group.add(trees.group);
+        for (const b of trees.batches) this._batches.push(b);
+        this.treeDiagnostics = trees.diagnostics;
+        this.counts[name] = trees.count;
+        continue;
+      }
       let src = null;
       gltf.scene.traverse((o) => { if (o.isMesh && !src) src = o; });
       const g = src.geometry, sm = src.material;
-      const isTree = name === 'tree';
-      if (isTree) uprightTreeGeometry(g, info);
       const hasWind = !!g.attributes._wind;
       for (const t of [sm.map, sm.normalMap, sm.roughnessMap]) if (t) { t.anisotropy = 8; }
       const mat = new THREE.ShaderMaterial({
@@ -173,9 +61,7 @@ export class Props {
       });
       const batches = new Map();
       for (const raw of list) {
-        const [x, y, z, yaw, s] = (isTree && terrain)
-          ? seatTreeInstance(terrain, info.slabs, raw[0], raw[1], raw[2], raw[3], raw[4])
-          : raw;
+        const [x, y, z, yaw, s] = raw;
         const key = `${Math.floor(x / BATCH_SIZE)},${Math.floor(z / BATCH_SIZE)}`;
         let batch = batches.get(key);
         if (!batch) batches.set(key, (batch = []));
