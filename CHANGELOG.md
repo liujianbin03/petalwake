@@ -1,5 +1,12 @@
 # 发布记录
 
+## 2026-12-08 15:39（北京时间） · 0498a384
+
+- [访问游戏](https://petalwake.frontend-cloud.corp.kuaishou.com/) · [固定版本](https://petalwake-0498a384.frontend-cloud.corp.kuaishou.com/)
+- 基于 `3fd662c` 发布。打包目录 56.86 MB（312 个文件，压缩上传 46.72 MB），Appwrite `gameassets` 桶内七个大资源 SHA-256 未变、直接复用。
+- 主要更新：修复全岛野外 53 棵风吹树在山坡上贴地/插地问题（对 `tree.glb` 下段树干做平滑圆弧扶正约 20.6°、保留根盘平贴地表，并基于真实地形高程重算入土深度与 14 棵上坡树等高线偏转避让，全岛最低树冠净空由 `-1.23 m` 提升至 `+1.51 m`）；新增 `G` 键（及顶栏「落地 / 起飞」按钮）随时落地观景模式，自动释放指针锁，支持鼠标/触屏 360° 自由拖动环视风景与滚轮缩放（2.2–18 m）并保留夜间手提灯笼暖光。
+- 验证：本地无头 Chrome（Apple M3 Pro）实拍验收修复前后多处陡坡与平地树景、以及按 `G` 落地 → 自由拖动环视/缩放 → 再次起飞全流程通过（零 JS 报错）；线上主地址与固定版本地址均正常响应快手 SSO。
+
 ## 2026-12-07 15:54（北京时间） · c8230bd4
 
 - [访问游戏](https://petalwake.frontend-cloud.corp.kuaishou.com/) · [固定版本](https://petalwake-c8230bd4.frontend-cloud.corp.kuaishou.com/)
