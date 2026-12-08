@@ -459,10 +459,10 @@ function autopilot() {
 const _bl = new THREE.Vector3(), _br = new THREE.Vector3(), _prevPos = new THREE.Vector3();
 const _sp = [0, 0, 0, 0];
 function advance(dt, ctl) {
-  const t = game.time;
+  const now = game.time;
   game.weather?.update(dt);
-  game.sky.update(t);
-  if (!useStylizedClouds) game.cloudfield.update(t); // stylized clouds drive uCloudXform themselves
+  game.sky.update(now);
+  if (!useStylizedClouds) game.cloudfield.update(now); // stylized clouds drive uCloudXform themselves
   const { flight, rider, chase, terrain, wake, fx, vortex } = game;
   const activeClouds = useStylizedClouds ? game.stylized : useLegacyClouds ? game.clouds : null;
   _prevPos.copy(flight.pos);
@@ -470,7 +470,7 @@ function advance(dt, ctl) {
   // last step's cloud, for this step's unsteadiness (the cloud is sampled once the camera is placed)
   flight.cloudInside = chase.cloudInside = activeClouds ? activeClouds.inside : 0;
   flight.cloudSkim = activeClouds?.skim || 0;
-  flight.update(dt, ctl, t);
+  flight.update(dt, ctl, now);
   if (flight.boostImpulse > 0.94 && flight.boosting > 0.1) game.sound?.whoosh?.(0.45);
   if (flight.waterfallBurst > 0) {
     game.sound?.whoosh?.(0.85, true);
@@ -485,18 +485,18 @@ function advance(dt, ctl) {
         });
     }
   }
-  rider.update(dt, t, flight, terrain, activeClouds ? Math.max(activeClouds.inside, activeClouds.riderInside || 0) : 0);
+  rider.update(dt, now, flight, terrain, activeClouds ? Math.max(activeClouds.inside, activeClouds.riderInside || 0) : 0);
   if (flight.touchdown > 0) fx.slam(flight, flight.touchdown, rider.sunVis);
   // the wake: step the vortex simulation, then let it blow over the ground field
-  vortex.update(dt, flight, t, fx.env.wind);
+  vortex.update(dt, flight, now, fx.env.wind);
   wake.update(dt, flight);
   // (the title screen's self-flying broom leaves the meadow as it found it)
   if (game.state === 'play' || params.has('debug')) game.strip.update(dt);
   if (!game.freeCam) {
     if (game.walk?.active) {
-      game.walk.updateCamera(dt, (x, z) => flight.surfaceAt(x, z, t));
+      game.walk.updateCamera(dt, (x, z) => flight.surfaceAt(x, z, now));
     } else {
-      chase.update(dt, t, (x, z) => flight.surfaceAt(x, z, t));
+      chase.update(dt, now, (x, z) => flight.surfaceAt(x, z, now));
       // Subtle exhilarating FOV breath when bursting through a cloud wall
       game.fov = chase.fovOut + (game.stylized?.breakPulse || 0) * 2.6;
     }
@@ -512,11 +512,11 @@ function advance(dt, ctl) {
   }
   // with the camera where it will be for this frame: is it in cloud?
   if (useStylizedClouds) {
-    game.stylized.update(dt, t, flight, camera, vortex);
+    game.stylized.update(dt, now, flight, camera, vortex);
     game._cloudsSynced = true;
     U.uCloudVolOn.value = game.stylized.on ? 1 : 0;
   } else {
-    game.clouds.update(dt, t, flight, camera, vortex);
+    game.clouds.update(dt, now, flight, camera, vortex);
   }
   // ...and everything that follows the cloud: the lens, the petals and spray, the mist off the wake
   const ci = activeClouds ? activeClouds.inside : 0;
@@ -527,8 +527,8 @@ function advance(dt, ctl) {
   pipeline.finalMat.uniforms.uCloudLens.value = activeClouds && activeClouds.quality !== 'low' ? activeClouds.lens : 0;
   game.gameplay.postFlight(dt);
   // Stylized clouds drive their own matching 1024px cauliflower wisps; legacy CloudFX only serves legacy volumes
-  if (useLegacyClouds) game.cloudfx.update(dt, t, flight);
-  fx.update(dt, t, flight, camera, rider.sunVis, pipeline.size, pipeline.reversed);
+  if (useLegacyClouds) game.cloudfx.update(dt, now, flight);
+  fx.update(dt, now, flight, camera, rider.sunVis, pipeline.size, pipeline.reversed);
   // trails off the two edges of the bristle head (+ condensed cloud contrails when skimming/piercing clouds)
   rider.group.updateMatrixWorld(true);
   _bl.set(-0.17, -0.02, 1.16).applyMatrix4(rider.group.matrixWorld);
@@ -552,15 +552,15 @@ function advance(dt, ctl) {
     else if (n === 1) toast(t('a wind seed — there are more out there'));
     else if (n % 6 === 0) toast(t('{n} seeds still adrift', { n: total - n }));
   }
-  game.places.update(dt, flight, t);
-  game.windrings?.update(dt, t, flight, _prevPos, fx, game.sound, (combo, ring) => {
+  game.places.update(dt, flight, now);
+  game.windrings?.update(dt, now, flight, _prevPos, fx, game.sound, (combo, ring) => {
     if (combo >= 2 && game.state === 'play') toast(t('ring.combo', { n: combo }));
     game.flow?.onRingPass(combo, ring);
     game.trials?.onRingPass(ring, combo);
   });
   game.gameplay.postWorld(dt);
   game.town.ambient(dt, fx, camera);
-  game.shore?.update(dt, flight, t);
+  game.shore?.update(dt, flight, now);
   U.uRider.value.set(flight.pos.x, flight.pos.y, flight.pos.z, flight.speed);
   U.uRiderVel.value.copy(flight.vel);
   pipeline.params.speed = THREE.MathUtils.clamp((flight.speed - SPEEDS.CRUISE * 0.9) / (SPEEDS.VMAX - SPEEDS.CRUISE * 0.9), 0, 1);

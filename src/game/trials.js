@@ -41,7 +41,7 @@ const STYLE_ID = 'pw-trials-style';
 const TRIALS_CSS = /* css */`
 .pw-trial-bar {
   position: absolute;
-  top: 72px;
+  top: 66px;
   left: 50%;
   transform: translate(-50%, -8px);
   display: inline-flex;
