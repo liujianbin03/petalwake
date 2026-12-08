@@ -510,19 +510,34 @@ export class Ribbon {
     g.setIndex(idx);
     this.geo = g;
     this.strength = { value: 0 };
+    this.glow = { value: 1.0 };
+    this._tint = null;          // optional [r, g, b] multiplier composed into uColor without drift
+    this._extColor = new THREE.Vector3(1, 1, 1);
+    this._appliedColor = new THREE.Vector3(1, 1, 1);
+    this.minStrength = 0;       // optional floor for trail strength (e.g. FlowChain aura)
+    this.widthBoost = 0;        // optional extra ribbon width
+    this.reachBoost = 0;        // optional extra ribbon reach
+    this.lifeBoost = 0;         // optional extra ribbon lifetime
     this.material = new THREE.ShaderMaterial({
-      uniforms: { uStrength: this.strength, uColor: { value: new THREE.Vector3(1, 1, 1) } },
+      uniforms: {
+        uStrength: this.strength,
+        uColor: { value: new THREE.Vector3(1, 1, 1) },
+        uGlow: this.glow,
+      },
       vertexShader: /* glsl */`attribute vec3 aTrail; varying vec3 vUv; void main(){ vUv = aTrail; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }`,
       fragmentShader: /* glsl */`
         precision highp float;
         varying vec3 vUv;
         uniform float uStrength;
         uniform vec3 uColor;
+        uniform float uGlow;
         void main(){
           float across = max(1.0 - abs(vUv.x * 2.0 - 1.0), 0.0);
           float fy = clamp(vUv.y, 0.0, 1.0);
           float a = pow(across, 1.6) * (1.0 - fy) * (1.0 - fy) * smoothstep(0.0, 0.06, fy) * uStrength * clamp(vUv.z, 0.0, 1.0);
-          gl_FragColor = vec4(uColor * a, a * 0.35);
+          float core = pow(across, 4.0) * (1.0 - fy) * smoothstep(0.0, 0.05, fy) * max(uGlow - 1.0, 0.0) * uStrength * clamp(vUv.z, 0.0, 1.0);
+          vec3 col = uColor * (a * uGlow) + mix(uColor, vec3(1.0, 0.98, 0.92), 0.45) * core * 0.85;
+          gl_FragColor = vec4(col, clamp(a * 0.35, 0.0, 0.85));
         }
       `,
       transparent: true, depthWrite: false, side: THREE.DoubleSide,
@@ -537,11 +552,46 @@ export class Ribbon {
 
   reset() { this.age.fill(1e9); this.n = 0; }
 
+  /** Apply an optional tint, glow, and shape boost (composable with WindFX per-frame uColor updates). */
+  setStyle(color = null, glow = 1.0, { minStrength = 0, widthBoost = 0, reachBoost = 0, lifeBoost = 0 } = {}) {
+    const uCol = this.material.uniforms.uColor.value;
+    if (this._tint) {
+      if (uCol.distanceToSquared(this._appliedColor) > 1e-6) this._extColor.copy(uCol);
+    } else {
+      this._extColor.copy(uCol);
+    }
+    if (color) {
+      if (!this._tint) this._tint = [color[0], color[1], color[2]];
+      else { this._tint[0] = color[0]; this._tint[1] = color[1]; this._tint[2] = color[2]; }
+      uCol.set(this._extColor.x * color[0], this._extColor.y * color[1], this._extColor.z * color[2]);
+      this._appliedColor.copy(uCol);
+    } else {
+      this._tint = null;
+      uCol.copy(this._extColor);
+      this._appliedColor.copy(uCol);
+    }
+    this.glow.value = glow;
+    this.minStrength = minStrength;
+    this.widthBoost = widthBoost;
+    this.reachBoost = reachBoost;
+    this.lifeBoost = lifeBoost;
+  }
+
   update(dt, p, camPos, width, strength, reach = 3.4) {
     const L = this.len;
+    const effLife = Math.max(0.05, this.life + this.lifeBoost);
+    const effWidth = width + this.widthBoost;
+    const effReach = reach + this.reachBoost;
+    const effStrength = Math.max(strength, this.minStrength);
+    if (this._tint) {
+      const uCol = this.material.uniforms.uColor.value;
+      if (uCol.distanceToSquared(this._appliedColor) > 1e-6) this._extColor.copy(uCol);
+      uCol.set(this._extColor.x * this._tint[0], this._extColor.y * this._tint[1], this._extColor.z * this._tint[2]);
+      this._appliedColor.copy(uCol);
+    }
     for (let i = 0; i < L; i++) this.age[i] += dt;
     this._acc += dt;
-    if (this._acc > this.life / (L - 2)) {
+    if (this._acc > effLife / (L - 2)) {
       this._acc = 0;
       this.head = (this.head + 1) % L;
       this.n = Math.min(this.n + 1, L);
@@ -562,20 +612,20 @@ export class Ribbon {
       const cx = camPos.x - x, cy = camPos.y - y, cz = camPos.z - z;
       let sx = ty * cz - tz * cy, sy = tz * cx - tx * cz, sz = tx * cy - ty * cx;
       const sl = Math.hypot(sx, sy, sz) || 1;
-      const a = Math.min(this.age[i] / this.life, 1);
-      const wd = width * (0.35 + 1.55 * a) / sl;
+      const a = Math.min(this.age[i] / effLife, 1);
+      const wd = effWidth * (0.35 + 1.55 * a) / sl;
       sx *= wd; sy *= wd; sz *= wd;
       const o = k * 6;
       P[o] = x - sx; P[o + 1] = y - sy; P[o + 2] = z - sz; P[o + 3] = x + sx; P[o + 4] = y + sy; P[o + 5] = z + sz;
       // fade with distance from the bristles, and long before the trail can sweep past the lens
       const dh = Math.hypot(x - p.x, y - p.y, z - p.z), dc = Math.sqrt(cx * cx + cy * cy + cz * cz);
-      const fade = Math.max(0, 1 - Math.max(0, dh - 0.8) / reach) * Math.min(1, Math.max(0, (dc - 2.2) / 3.2));
+      const fade = Math.max(0, 1 - Math.max(0, dh - 0.8) / effReach) * Math.min(1, Math.max(0, (dc - 2.2) / 3.2));
       const u = k * 6;
       UV[u] = 0; UV[u + 1] = live ? a : 1; UV[u + 2] = fade; UV[u + 3] = 1; UV[u + 4] = live ? a : 1; UV[u + 5] = fade;
       px = x; py = y; pz = z;
     }
     this.aPos.needsUpdate = true; this.aUv.needsUpdate = true;
-    this.strength.value = strength;
-    this.mesh.visible = strength > 0.004;
+    this.strength.value = effStrength;
+    this.mesh.visible = effStrength > 0.004;
   }
 }

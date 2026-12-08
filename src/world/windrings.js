@@ -57,6 +57,7 @@ precision highp float;
 attribute vec4 iPos;   // xyz = world centre, w = phase
 attribute vec4 iDir;   // xyz = unit forward axis, w = style/route id
 attribute vec2 iState; // x = ready (0..1), y = trigger flash (0..1)
+attribute vec2 iTrial; // x = start gate aura (0..1), y = trial target focus (0..1.35)
 
 uniform float uTime;
 varying vec2 vUv;
@@ -65,6 +66,7 @@ varying float vPhase;
 varying float vReady;
 varying float vFlash;
 varying float vRoute;
+varying vec2 vTrial;
 
 void main() {
   vec3 fwd = normalize(iDir.xyz);
@@ -72,9 +74,12 @@ void main() {
   vec3 right = normalize(cross(upRef, fwd));
   vec3 up = normalize(cross(fwd, right));
 
-  // Gentle aerodynamic breath + outward expansion during trigger flash
-  float breath = 1.0 + 0.025 * sin(uTime * 1.9 + iPos.w * 6.283) + iState.y * 0.24;
-  vec3 local = vec3(position.x * breath, position.y * breath, position.z * (1.0 + iState.y * 0.6));
+  // Gentle aerodynamic breath + outward expansion during trigger flash + soft trial focus pulse
+  float focus = clamp(iTrial.y, 0.0, 1.0);
+  float breath = 1.0 + 0.025 * sin(uTime * 1.9 + iPos.w * 6.283) + iState.y * 0.24
+    + iTrial.x * 0.024 * sin(uTime * 2.4 + iPos.w * 6.283)
+    + focus * (0.055 + 0.028 * sin(uTime * 3.8 + iPos.w * 6.283));
+  vec3 local = vec3(position.x * breath, position.y * breath, position.z * (1.0 + iState.y * 0.6 + focus * 0.14));
   vec3 W = iPos.xyz + right * local.x + up * local.y + fwd * local.z;
   W.y += sin(uTime * 1.15 + iPos.w * 6.283) * 0.35;
 
@@ -84,6 +89,7 @@ void main() {
   vReady = iState.x;
   vFlash = iState.y;
   vRoute = iDir.w;
+  vTrial = iTrial;
   gl_Position = projectionMatrix * viewMatrix * vec4(W, 1.0);
 }
 `;
@@ -101,10 +107,15 @@ varying float vPhase;
 varying float vReady;
 varying float vFlash;
 varying float vRoute;
+varying vec2 vTrial;
 
 void main() {
+  float focus = clamp(vTrial.y, 0.0, 1.0);
+  float isFinish = clamp((vTrial.y - 1.0) * 2.8, 0.0, 1.0);
+  float startAura = vTrial.x * (1.0 - focus);
+
   float dist = distance(uCamPos, vWorld);
-  float farFade = 1.0 - smoothstep(780.0, 1450.0, dist);
+  float farFade = 1.0 - smoothstep(mix(780.0, 1180.0, focus), mix(1450.0, 2250.0, focus), dist);
   if (farFade < 0.005) discard;
 
   // Softly feathered collar profile across ring depth (v = 0..1)
@@ -113,7 +124,7 @@ void main() {
   float coreLine = exp(-pow((vUv.y - 0.5) * 6.5, 2.0));
 
   // Swirling aerodynamic wind ribbons racing around the perimeter
-  float spin = uTime * (0.28 + vFlash * 0.55) + vPhase * 1.7;
+  float spin = uTime * (0.28 + vFlash * 0.55 + focus * 0.22) + vPhase * 1.7;
   float ang1 = (vUv.x + spin) * 6.2831853;
   float rib1 = 0.5 + 0.5 * sin(ang1 * 3.0 + (vUv.y - 0.5) * 7.0);
   float rib2 = 0.5 + 0.5 * sin((vUv.x - spin * 0.65) * 6.2831853 * 5.0 - (vUv.y - 0.5) * 9.0);
@@ -129,17 +140,23 @@ void main() {
   vec3 readyCol = mix(mix(readyDay, readySunset, sunsetK), readyNight, nightK);
   vec3 coolCol = mix(vec3(0.72, 0.86, 0.98), vec3(0.32, 0.58, 0.85), nightK);
   vec3 col = mix(coolCol, readyCol, vReady);
+
+  // Gentle luminous accent on trial start gates and the active next-target ring
+  vec3 targetCol = mix(vec3(1.52, 1.28, 0.72), vec3(1.62, 0.96, 1.22), isFinish);
+  col = mix(col, targetCol, focus * 0.60);
+  col += vec3(0.40, 0.34, 0.20) * startAura * (0.45 + 0.75 * coreLine);
   col += vec3(1.6, 1.25, 0.72) * vFlash * 1.4;
 
   // Crisp glinting chevron dashes along the waist
   float dashes = smoothstep(0.62, 0.95, 0.5 + 0.5 * sin(ang1 * 8.0));
   float intensity = waist * (0.28 + 0.72 * wisps) + coreLine * (0.42 + 0.55 * dashes);
   float alpha = intensity * mix(0.18, 0.62, vReady) * farFade;
-  alpha = clamp(alpha + vFlash * waist * 0.55, 0.0, 0.92);
+  alpha += (startAura * (0.09 + 0.14 * coreLine) + focus * (0.15 + 0.24 * coreLine)) * farFade;
+  alpha = clamp(alpha + vFlash * waist * 0.55, 0.0, 0.94);
   if (alpha < 0.01) discard;
 
   // Fade gently with atmospheric haze without turning muddy
-  vec3 finalCol = mix(col, uSkyHorizon * 1.1, clamp(dist / 2200.0, 0.0, 0.55));
+  vec3 finalCol = mix(col, uSkyHorizon * 1.1, clamp(dist / mix(2200.0, 2900.0, focus), 0.0, 0.55));
   gl_FragColor = vec4(finalCol, alpha);
 }
 `;
@@ -211,6 +228,8 @@ function buildRoutes(terrain, meta) {
         pos: P[i],
         dir: tmpDir.clone(),
         route: r.id,
+        routeIdx: i,
+        routeLen: P.length,
         phase: (rings.length * 0.37) % 1,
         cd: 0,
         flash: 0,
@@ -406,16 +425,22 @@ export class WindRings {
     this.aRingPos = new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4);
     this.aRingDir = new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4);
     this.aRingState = new THREE.InstancedBufferAttribute(new Float32Array(n * 2), 2);
+    this.aRingTrial = new THREE.InstancedBufferAttribute(new Float32Array(n * 2), 2);
     this.aRingState.setUsage(THREE.DynamicDrawUsage);
+    this.aRingTrial.setUsage(THREE.DynamicDrawUsage);
     this.rings.forEach((r, i) => {
       this.aRingPos.array.set([r.pos.x, r.pos.y, r.pos.z, r.phase], i * 4);
       this.aRingDir.array.set([r.dir.x, r.dir.y, r.dir.z, r.route], i * 4);
       this.aRingState.array.set([1, 0], i * 2);
+      this.aRingTrial.array.set([r.routeIdx === 0 ? 0.58 : 0, 0], i * 2);
     });
     rg.setAttribute('iPos', this.aRingPos);
     rg.setAttribute('iDir', this.aRingDir);
     rg.setAttribute('iState', this.aRingState);
+    rg.setAttribute('iTrial', this.aRingTrial);
     rg.instanceCount = n;
+    this._trialRoute = -1;
+    this._trialNext = -1;
 
     this.ringMat = new THREE.ShaderMaterial({
       uniforms: { ...shared(...SKY_UNIFORMS, 'uTime', 'uNoiseTex') },
@@ -523,6 +548,39 @@ export class WindRings {
       });
     }
     return birds;
+  }
+
+  /**
+   * Highlight start gates (when idle) or the next target ring (during an active wind trial)
+   * without disturbing the luminous look of other rings.
+   */
+  setTrialState(activeRoute = -1, nextIdx = -1) {
+    const ar = activeRoute == null ? -1 : activeRoute;
+    const ni = nextIdx == null ? -1 : nextIdx;
+    if (this._trialRoute === ar && this._trialNext === ni) return;
+    this._trialRoute = ar;
+    this._trialNext = ni;
+    const arr = this.aRingTrial.array;
+    for (let i = 0; i < this.rings.length; i++) {
+      const r = this.rings[i];
+      let startAura = 0;
+      let focus = 0;
+      if (ar < 0) {
+        if (r.routeIdx === 0) startAura = 0.58;
+      } else if (r.route === ar) {
+        if (r.routeIdx === ni) {
+          startAura = 0.25;
+          focus = r.routeIdx === r.routeLen - 1 ? 1.35 : 1.0;
+        } else if (r.routeIdx > ni) {
+          focus = 0.26;
+        }
+      } else if (r.routeIdx === 0) {
+        startAura = 0.24;
+      }
+      arr[i * 2] = startAura;
+      arr[i * 2 + 1] = focus;
+    }
+    this.aRingTrial.needsUpdate = true;
   }
 
   /** Spawn a 3D Prandtl-Glauert shock/wind cone at pos oriented along unit dir. */
