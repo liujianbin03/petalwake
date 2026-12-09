@@ -28,6 +28,7 @@ import { Places } from './world/places.js';
 import { Weather } from './world/weather.js';
 import { WindRings } from './world/windrings.js';
 import { PhotoMode } from './ui/photomode.js';
+import { IslandMap } from './ui/map.js';
 import { Sound } from './audio/audio.js';
 import { Gameplay } from './game/index.js';
 import { t, tr, applyDom } from './i18n/index.js';
@@ -341,6 +342,7 @@ async function boot() {
       else if (kind === 'saved') toast(t('photo.saved'));
     },
   });
+  game.map = new IslandMap(game, { toggleBtn: $('mapBtn') });
 
   resize();
   setLoad(1);
@@ -423,6 +425,8 @@ function frame(now) {
     if (toastTimer > 0 && (toastTimer -= dt) <= 0) $('toast').classList.remove('show');
   } else if (!game.paused) {
     step(dt);
+  } else if (toastTimer > 0 && (toastTimer -= dt) <= 0) {
+    $('toast').classList.remove('show');
   }
   render(dt);
 }
@@ -561,6 +565,7 @@ function advance(dt, ctl) {
   game.gameplay.postWorld(dt);
   game.town.ambient(dt, fx, camera);
   game.shore?.update(dt, flight, now);
+  game.map?.update(dt);
   U.uRider.value.set(flight.pos.x, flight.pos.y, flight.pos.z, flight.speed);
   U.uRiderVel.value.copy(flight.vel);
   pipeline.params.speed = THREE.MathUtils.clamp((flight.speed - SPEEDS.CRUISE * 0.9) / (SPEEDS.VMAX - SPEEDS.CRUISE * 0.9), 0, 1);

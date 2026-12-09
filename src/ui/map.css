@@ -1,0 +1,619 @@
+/* Petalwake Island Chart & Minimap — Ghibli nautical parchment + frosted glass HUD. */
+
+/* ---------- toolbar icon override (never spin the folded-map icon) ---------- */
+#mapBtn.active svg,
+#photoBtn.active svg {
+  animation: none;
+}
+
+/* ---------- full-island chart overlay ---------- */
+.pw-map-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 7;
+  display: grid;
+  place-items: center;
+  padding: clamp(12px, 2.6vh, 26px) clamp(12px, 2.6vw, 30px);
+  color: var(--ink);
+  background: radial-gradient(120% 100% at 50% 42%, rgba(9, 24, 42, 0.56), rgba(5, 13, 27, 0.84));
+  -webkit-backdrop-filter: blur(8px) saturate(0.95);
+  backdrop-filter: blur(8px) saturate(0.95);
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+.pw-map-overlay.show {
+  opacity: 1;
+}
+
+.pw-map-frame {
+  width: min(1240px, 100%);
+  height: min(860px, 100%);
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  overflow: hidden;
+  background: linear-gradient(180deg, rgba(13, 28, 48, 0.86), rgba(9, 20, 36, 0.92));
+  border: 1px solid rgba(255, 240, 206, 0.24);
+  box-shadow:
+    0 24px 80px rgba(2, 10, 24, 0.62),
+    inset 0 1px 0 rgba(255, 250, 236, 0.16);
+  transform: scale(0.975) translateY(8px);
+  transition: transform 0.34s cubic-bezier(0.2, 0.9, 0.2, 1);
+}
+.pw-map-overlay.show .pw-map-frame {
+  transform: none;
+}
+
+/* ---------- top header ---------- */
+.pw-map-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 18px 11px 22px;
+  background: linear-gradient(180deg, rgba(255, 248, 230, 0.08), rgba(255, 248, 230, 0.02));
+  border-bottom: 1px solid rgba(255, 240, 206, 0.14);
+}
+.pw-map-title-block {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.pw-map-kicker {
+  font-size: 10px;
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  color: rgba(255, 234, 188, 0.7);
+}
+.pw-map-heading {
+  margin: 0;
+  font: italic 400 clamp(20px, 2.2vw, 28px)/1.12 "Fraunces", "Songti SC", "Noto Serif SC", Georgia, serif;
+  letter-spacing: 0.01em;
+  color: var(--ink);
+}
+
+.pw-map-stats {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  background: rgba(8, 19, 34, 0.45);
+  border: 1px solid rgba(255, 242, 212, 0.15);
+}
+.pw-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: 500 12px/1 "Karla", "PingFang SC", "Noto Sans SC", sans-serif;
+  letter-spacing: 0.05em;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 248, 236, 0.92);
+}
+.pw-stat b {
+  font-weight: 600;
+  color: #fffaf0;
+}
+.pw-stat small {
+  font-size: 11px;
+  opacity: 0.62;
+  margin-left: -3px;
+}
+
+.pw-map-close {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 244, 220, 0.22);
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 248, 236, 0.85);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
+}
+.pw-map-close:hover {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 244, 220, 0.5);
+  color: #fff;
+  transform: scale(1.05);
+}
+
+/* ---------- interactive chart stage ---------- */
+.pw-map-stage {
+  position: relative;
+  flex: 1;
+  min-height: 260px;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  background: #55819b;
+}
+.pw-map-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+  touch-action: none;
+}
+.pw-map-canvas.dragging {
+  cursor: grabbing !important;
+}
+
+/* ---------- baking progress indicator ---------- */
+.pw-map-baking {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle at center, rgba(16, 36, 56, 0.42), rgba(10, 24, 40, 0.62));
+  pointer-events: none;
+}
+.pw-map-baking-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 28px;
+  border-radius: 16px;
+  background: rgba(11, 25, 44, 0.72);
+  border: 1px solid rgba(255, 240, 206, 0.24);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 14px 40px rgba(4, 14, 30, 0.42);
+}
+.pw-map-baking-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--gold);
+  box-shadow: 0 0 16px var(--gold);
+  animation: pw-map-pulse 1.2s ease-in-out infinite;
+}
+@keyframes pw-map-pulse {
+  0%, 100% { transform: scale(0.85); opacity: 0.65; }
+  50% { transform: scale(1.25); opacity: 1; }
+}
+.pw-map-baking-label {
+  font-size: 13px;
+  letter-spacing: 0.14em;
+  color: rgba(255, 248, 236, 0.9);
+}
+.pw-map-baking-bar {
+  width: 168px;
+  height: 3px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+.pw-map-baking-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--petal), var(--gold));
+  transition: width 0.14s ease-out;
+}
+
+/* ---------- floating nav controls (top-right inside stage) ---------- */
+.pw-map-controls {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  z-index: 2;
+}
+.pw-map-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 244, 220, 0.26);
+  background: rgba(11, 25, 44, 0.62);
+  color: rgba(255, 248, 236, 0.92);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 6px 20px rgba(4, 14, 30, 0.28);
+  font: 500 12px/1 "Karla", "PingFang SC", "Noto Sans SC", sans-serif;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
+}
+.pw-map-ctrl:hover {
+  background: rgba(20, 42, 70, 0.82);
+  border-color: rgba(255, 232, 178, 0.56);
+  color: #fff;
+  transform: translateY(-1px);
+}
+.pw-map-zoom-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pw-map-ctrl.icon-only {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  justify-content: center;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+/* ---------- hover tooltip ---------- */
+.pw-map-tooltip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  pointer-events: none;
+  min-width: 170px;
+  max-width: 270px;
+  padding: 9px 13px 10px;
+  border-radius: 12px;
+  background: rgba(11, 24, 42, 0.88);
+  border: 1px solid rgba(255, 240, 206, 0.26);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 12px 32px rgba(3, 12, 26, 0.45);
+  color: var(--ink);
+}
+.pw-tt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pw-tt-title {
+  font: 600 13.5px/1.25 "Fraunces", "Songti SC", "Noto Serif SC", Georgia, serif;
+  color: #fffaf0;
+}
+.pw-tt-badge {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--bcol, #ffd36b);
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+.pw-tt-sub {
+  margin: 5px 0 0;
+  font-size: 11.5px;
+  line-height: 1.42;
+  color: rgba(255, 246, 228, 0.82);
+}
+.pw-tt-foot {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  color: rgba(255, 226, 158, 0.85);
+}
+.pw-tt-act {
+  color: rgba(255, 248, 236, 0.62);
+}
+
+/* ---------- clickable action popover ---------- */
+.pw-map-popover {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 5;
+  width: min(286px, calc(100% - 28px));
+  padding: 13px 15px 14px;
+  border-radius: 15px;
+  background: linear-gradient(180deg, rgba(14, 30, 52, 0.94), rgba(10, 22, 40, 0.96));
+  border: 1px solid rgba(255, 234, 186, 0.36);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow:
+    0 18px 46px rgba(2, 10, 24, 0.56),
+    inset 0 1px 0 rgba(255, 250, 236, 0.16);
+  color: var(--ink);
+}
+.pw-pop-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pw-pop-badge {
+  display: inline-block;
+  margin-bottom: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--bcol, #ffd36b);
+}
+.pw-pop-title {
+  margin: 0;
+  font: italic 500 18px/1.2 "Fraunces", "Songti SC", "Noto Serif SC", Georgia, serif;
+  color: #fffbf2;
+}
+.pw-pop-x {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 0;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 248, 236, 0.78);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.pw-pop-x:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+}
+.pw-pop-desc {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: rgba(255, 246, 228, 0.86);
+}
+.pw-pop-meta {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 240, 206, 0.14);
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  color: rgba(255, 246, 228, 0.72);
+}
+.pw-pop-meta b {
+  color: var(--gold);
+  font-weight: 600;
+}
+.pw-pop-actions {
+  margin-top: 11px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.pw-pop-btn {
+  padding: 8px 10px;
+  border-radius: 999px;
+  font: 600 12px/1.1 "Karla", "PingFang SC", "Noto Sans SC", sans-serif;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+}
+.pw-pop-btn.secondary {
+  border: 1px solid rgba(102, 240, 220, 0.42);
+  background: rgba(78, 226, 204, 0.14);
+  color: #a8fff2;
+}
+.pw-pop-btn.secondary:hover {
+  background: rgba(78, 226, 204, 0.26);
+  border-color: rgba(124, 248, 232, 0.72);
+  transform: translateY(-1px);
+}
+.pw-pop-btn.primary {
+  border: 0;
+  color: #26162c;
+  background: linear-gradient(180deg, #fff5e4, #ffd8e6);
+  box-shadow: 0 4px 16px rgba(255, 174, 210, 0.36);
+}
+.pw-pop-btn.primary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 22px rgba(255, 174, 210, 0.56);
+}
+
+/* ---------- bottom legend & minimap bar ---------- */
+.pw-map-bottom {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 10px 18px;
+  background: linear-gradient(180deg, rgba(255, 248, 230, 0.02), rgba(255, 248, 230, 0.06));
+  border-top: 1px solid rgba(255, 240, 206, 0.14);
+}
+.pw-map-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pw-map-foot-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pw-map-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 244, 220, 0.16);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 248, 236, 0.52);
+  font: 500 11.5px/1 "Karla", "PingFang SC", "Noto Sans SC", sans-serif;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+.pw-map-pill:hover {
+  background: rgba(255, 255, 255, 0.11);
+  color: rgba(255, 248, 236, 0.86);
+}
+.pw-map-pill.active {
+  background: rgba(255, 244, 218, 0.14);
+  border-color: rgba(255, 228, 166, 0.42);
+  color: #fffaf0;
+}
+.pw-map-pill kbd {
+  margin: 0 0 0 2px;
+  min-width: 17px;
+  padding: 1px 5px;
+  font-size: 10px;
+  text-align: center;
+}
+.pw-map-mini-toggle.active {
+  background: rgba(78, 226, 204, 0.18);
+  border-color: rgba(108, 242, 224, 0.52);
+  color: #d6fff8;
+}
+
+.pw-map-hint {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: rgba(255, 248, 236, 0.56);
+}
+.pw-map-hint kbd {
+  min-width: 18px;
+  padding: 1px 5px;
+  margin: 0 3px 0 0;
+  font-size: 10px;
+}
+
+/* ---------- shared legend dots ---------- */
+.dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.dot-pad {
+  background: #f4dfb8;
+  border: 1.5px solid #5c3a28;
+  border-radius: 2px;
+}
+.dot-seed {
+  background: radial-gradient(circle at 35% 35%, #fff, #ffd36b 60%, #ff9f43);
+  box-shadow: 0 0 8px rgba(255, 211, 107, 0.85);
+}
+.dot-place {
+  transform: rotate(45deg);
+  border-radius: 1.5px;
+  background: linear-gradient(135deg, #fff, #ffcce2 50%, #a998ff);
+  box-shadow: 0 0 8px rgba(255, 198, 232, 0.8);
+}
+.dot-ring {
+  background: transparent;
+  border: 2px solid #59d7d0;
+  box-shadow: 0 0 6px rgba(89, 215, 208, 0.65);
+}
+.dot-trail {
+  width: 11px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgba(255, 226, 152, 0.4), #ffe399);
+}
+.dot-parcel {
+  border-radius: 2px;
+  background: linear-gradient(135deg, #ffd36b, #ff9f43);
+  box-shadow: 0 0 8px rgba(255, 211, 107, 0.72);
+}
+.dot-seal {
+  background: radial-gradient(circle at 35% 35%, #fff6d4, #e5a93c);
+  border: 1px solid rgba(255, 240, 196, 0.7);
+}
+.dot-jade {
+  background: radial-gradient(circle at 35% 35%, #eafffc, #4de2cc);
+  box-shadow: 0 0 8px rgba(77, 226, 204, 0.85);
+}
+
+/* ---------- circular HUD minimap (above bottom-right speedometer) ---------- */
+.pw-minimap {
+  position: absolute;
+  right: 26px;
+  bottom: 84px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+  transition: opacity 0.35s ease, transform 0.35s ease;
+}
+body.photo-active .pw-minimap,
+body.map-active .pw-minimap,
+body.walk-active .pw-minimap {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.pw-minimap-ring {
+  position: relative;
+  width: 148px;
+  height: 148px;
+  border-radius: 50%;
+  padding: 4px;
+  background: linear-gradient(155deg, rgba(255, 244, 214, 0.34), rgba(14, 30, 50, 0.56));
+  border: 1px solid rgba(255, 236, 192, 0.44);
+  box-shadow:
+    0 10px 30px rgba(4, 14, 30, 0.42),
+    inset 0 1px 0 rgba(255, 252, 240, 0.25);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.pw-minimap-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: 50%;
+}
+.pw-minimap-n {
+  position: absolute;
+  top: -7px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(12, 26, 44, 0.82);
+  border: 1px solid rgba(255, 226, 152, 0.48);
+  font: 600 9px/1.45 "Fraunces", Georgia, serif;
+  color: #ffe294;
+  letter-spacing: 0.06em;
+  text-shadow: none;
+}
+.pw-minimap-readout {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(10, 22, 42, 0.52);
+  border: 1px solid rgba(255, 244, 216, 0.2);
+  font: 600 10.5px/1.3 "Karla", "PingFang SC", "Noto Sans SC", sans-serif;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 248, 234, 0.92);
+  text-shadow: 0 1px 8px rgba(0, 16, 40, 0.5);
+}
+
+/* ---------- zh typography & responsive tweaks ---------- */
+:lang(zh) .pw-map-heading,
+:lang(zh) .pw-pop-title {
+  font-style: normal;
+}
+
+@media (max-width: 720px) {
+  .pw-map-top { padding: 10px 14px; gap: 10px; }
+  .pw-map-stats { display: none; }
+  .pw-map-hint { display: none; }
+  .pw-map-ctrl span { display: none; }
+  .pw-map-ctrl { padding: 7px; }
+  .pw-minimap { right: 18px; bottom: 76px; }
+  .pw-minimap-ring { width: 120px; height: 120px; }
+}
