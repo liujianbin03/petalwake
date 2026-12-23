@@ -6,7 +6,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { shared } from '../core/ctx.js';
 import { NOISE, NOISE_TEX, ATMOSPHERE, CLOUD_SHADOW, TERRAIN_LOOKUP, WIND, SHADOW } from '../shaders/common.js';
 import { SKY_UNIFORMS } from './sky.js';
-import { buildGhibliTrees } from './trees.js';
+import { buildIslandTrees } from './trees.js';
 
 const CELL = 48;
 const BATCH_SIZE = 384;       // tighter spatial batches for crisp frustum & distance culling
@@ -36,7 +36,7 @@ export class Props {
     const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), p = new THREE.Vector3(), sc = new THREE.Vector3();
     for (const { name, gltf, info, list } of loaded) {
       if (name === 'tree') {
-        const trees = buildGhibliTrees(list, terrain, (d) => this._addDisc(d));
+        const trees = buildIslandTrees(list, terrain, (d) => this._addDisc(d));
         this.group.add(trees.group);
         for (const b of trees.batches) this._batches.push(b);
         this.treeDiagnostics = trees.diagnostics;

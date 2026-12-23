@@ -30,6 +30,7 @@ import { NOISE, NOISE_TEX, ATMOSPHERE, CLOUD_SHADOW, TERRAIN_LOOKUP, WIND, SHADO
 import { SKY_UNIFORMS } from './sky.js';
 import { KIND, SPR } from '../fx/particles.js';
 import { Journal } from '../ui/journal.js';
+import { HERO_TREE_KEYS, buildHeroTree } from './trees.js';
 
 const SETS = ['west', 'east'];
 const LOAD_DIST = 1500;       // metres: fetch a place's models when the rider (or the eye) is this close
@@ -190,7 +191,15 @@ export class Places {
       const keys = Object.keys(def.models || {});
       const loaded = {};
       await Promise.all(keys.map(async (k) => {
-        try { loaded[k] = await this._model(def.models[k]); } catch (e) { console.warn(`places: ${pl.id}: model "${k}" failed (${e.message})`); }
+        try {
+          if (HERO_TREE_KEYS.has(`${pl.id}:${k}`)) {
+            const url = this.base + def.models[k];
+            const info = await fetch(url.replace(/\.glb$/i, '.json')).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+            loaded[k] = { prims: [], info, path: def.models[k], isHeroTree: true };
+          } else {
+            loaded[k] = await this._model(def.models[k]);
+          }
+        } catch (e) { console.warn(`places: ${pl.id}: model "${k}" failed (${e.message})`); }
       }));
       const group = new THREE.Group();
       group.name = pl.id;
@@ -261,7 +270,22 @@ export class Places {
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), q2 = new THREE.Quaternion(), e = new THREE.Euler();
     const up = new THREE.Vector3(0, 1, 0), p = new THREE.Vector3(), sc = new THREE.Vector3(), tmp = new THREE.Matrix4();
     for (const [key, list] of by) {
-      const { prims, info } = loaded[key];
+      const { prims, info, isHeroTree } = loaded[key];
+      if (isHeroTree) {
+        const hero = buildHeroTree(pl.id, key, list, info, (d) => this._addDisc(d));
+        if (hero) {
+          for (const it of list) {
+            const s = Array.isArray(it.scale) ? it.scale : [it.scale ?? 1, it.scale ?? 1, it.scale ?? 1];
+            const su = Math.max(s[0], s[1], s[2]);
+            keepout.push([it.pos[0], it.pos[2], (info.baseRadius ?? Math.min(hero.variant.radius, 1.8)) * su * 0.9]);
+          }
+          for (const mesh of hero.meshes) {
+            group.add(mesh);
+            pl.meshes.push({ mesh, far: 2400 });
+          }
+        }
+        continue;
+      }
       const leafy = prims.some((pr) => pr.geometry.attributes._wind);
       let maxS = 0;
       const mats = list.map((it) => {

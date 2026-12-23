@@ -15,6 +15,7 @@ import { SKY_UNIFORMS } from './sky.js';
 import { materialArrays, loadImage, dataTex } from './terrain.js';
 import { SPR } from '../fx/particles.js';
 import { waveHeight } from './water.js';
+import { stripOldTownTreesFromChunk, buildTownTrees } from './trees.js';
 
 const NEAR = 135, MID = 560;       // metres: beyond NEAR the finest detail goes, beyond MID the middle level too
 const MAX_TOWNS = 2;               // shadow maps the world shaders can read
@@ -77,7 +78,7 @@ export class Town {
     });
   }
 
-  _mesh(m, buf) {
+  _mesh(m, buf, townTrees = null) {
     const g = new THREE.BufferGeometry();
     const pb = new THREE.InterleavedBuffer(new Int16Array(buf, m.pos, m.verts * 4), 4);
     g.setAttribute('position', new THREE.InterleavedBufferAttribute(pb, 3, 0, false));
@@ -87,14 +88,20 @@ export class Town {
     g.setAttribute('aAo', new THREE.InterleavedBufferAttribute(nb, 1, 3, true));
     g.setAttribute('aUv', new THREE.BufferAttribute(new Int16Array(buf, m.uv, m.verts * 2), 2, false));
     g.setAttribute('aCol', new THREE.BufferAttribute(new Uint8Array(buf, m.col, m.verts * 4), 4, true));
-    const n = m.index[2];
-    g.setIndex(new THREE.BufferAttribute(m.index32 ? new Uint32Array(buf, m.idx, n) : new Uint16Array(buf, m.idx, n), 1));
+    const stripped = townTrees ? stripOldTownTreesFromChunk(m, buf, townTrees) : null;
+    if (stripped) {
+      g.setIndex(new THREE.BufferAttribute(stripped.idx, 1));
+    } else {
+      const n = m.index[2];
+      g.setIndex(new THREE.BufferAttribute(m.index32 ? new Uint32Array(buf, m.idx, n) : new Uint16Array(buf, m.idx, n), 1));
+    }
     g.boundingBox = new THREE.Box3(new THREE.Vector3(-32767, -32767, -32767), new THREE.Vector3(32767, 32767, 32767));
     g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 32767 * Math.sqrt(3));
     const mesh = new THREE.Mesh(g, this.material);
     mesh.position.fromArray(m.center);
     mesh.scale.set(m.extent[0] / 32767, m.extent[1] / 32767, m.extent[2] / 32767);
     mesh.renderOrder = 50;
+    mesh.userData.index = stripped ? stripped.index : m.index;
     return mesh;
   }
 
@@ -103,14 +110,22 @@ export class Town {
     tg.name = meta.id;
     const box = new THREE.Box3(new THREE.Vector3(meta.aabb[0], meta.aabb[1], meta.aabb[2]), new THREE.Vector3(meta.aabb[3], meta.aabb[4], meta.aabb[5]));
     const t = { id: meta.id, name: meta.name, box, group: tg, shadowSize: meta.shadow ?? 2048, casters: [] };
+    const townTrees = (meta.buildings || []).filter((b) => b.id && b.id.startsWith('p_tree_'));
     for (const c of meta.chunks) {
-      const mesh = this._mesh(c, buf);
+      const mesh = this._mesh(c, buf, townTrees);
       mesh.updateMatrixWorld(true);
       const cb = new THREE.Box3(new THREE.Vector3(c.aabb[0], c.aabb[1], c.aabb[2]), new THREE.Vector3(c.aabb[3], c.aabb[4], c.aabb[5]));
-      this.chunks.push({ mesh, box: cb, index: c.index, level: 2 });
+      const cIndex = mesh.userData.index || c.index;
+      mesh.geometry.setDrawRange(0, cIndex[2]);
+      this.chunks.push({ mesh, box: cb, index: cIndex, level: 2 });
       tg.add(mesh);
       t.casters.push(mesh);
-      this.tris += c.index[2] / 3;
+      this.tris += cIndex[2] / 3;
+    }
+    const rebuiltTrees = buildTownTrees(meta);
+    if (rebuiltTrees.count > 0) {
+      tg.add(rebuiltTrees.group);
+      for (const cm of rebuiltTrees.casters) t.casters.push(cm);
     }
     for (const s of meta.spinners || []) {
       const mesh = this._mesh(s, buf);
@@ -217,7 +232,6 @@ export class Town {
     const P = U.uTownShP.value;
     P.set(0, 0, 0, 0);
     const scene = new THREE.Scene();
-    scene.overrideMaterial = this.depthMaterial;
     const keepShadow = r.shadowMap.enabled;
     r.shadowMap.enabled = false;
     biggest.forEach((t, i) => {
@@ -241,12 +255,19 @@ export class Town {
       cam.left = lo.x; cam.right = hi.x; cam.bottom = lo.y; cam.top = hi.y; cam.near = -hi.z - 5; cam.far = -lo.z + 5;
       cam.updateProjectionMatrix();
       const parents = t.casters.map((m) => m.parent);
-      t.casters.forEach((m) => scene.add(m));
+      const mats = t.casters.map((m) => m.material);
+      t.casters.forEach((m) => {
+        m.material = m.userData.shadowMat || this.depthMaterial;
+        scene.add(m);
+      });
       r.setRenderTarget(rt);
       r.clear();
       r.render(scene, cam);
       r.setRenderTarget(null);
-      t.casters.forEach((m, k) => parents[k].add(m));
+      t.casters.forEach((m, k) => {
+        m.material = mats[k];
+        parents[k].add(m);
+      });
       const n = cam.near, f = cam.far;
       const proj = new THREE.Matrix4().set(
         1 / (hi.x - lo.x), 0, 0, -lo.x / (hi.x - lo.x),
